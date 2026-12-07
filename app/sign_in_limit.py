@@ -2,35 +2,56 @@
 
 from __future__ import annotations
 
+import ipaddress
 import math
 from datetime import datetime, timedelta
 
 from django.conf import settings
+from django.http import HttpRequest
 
 from app.models import SignInAttempt, SignInAttemptQuerySet
 
 
-def begin(username: str, address: str, now: datetime) -> int | None:
+def client_address(request: HttpRequest) -> str | None:
+    """Answer the caller's address past the trusted proxies, or None when none can be trusted."""
+    hops = settings.SIGN_IN_TRUSTED_PROXY_HOPS
+    if hops == 0:
+        candidate = request.META.get("REMOTE_ADDR", "")
+    else:
+        entries = request.META.get("HTTP_X_FORWARDED_FOR", "").split(",")
+        candidate = entries[-hops].strip() if len(entries) >= hops else ""
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return None
+
+
+def begin(username: str, address: str | None, now: datetime) -> int | None:
     """Record an attempt before the password check, so concurrent attempts count one another, or
     record nothing and answer the seconds to wait once a limit is reached."""
     window = timedelta(seconds=settings.SIGN_IN_FAILURE_WINDOW_SECONDS)
     window_start = now - window
     SignInAttempt.objects.not_after(window_start).delete()
-    attempt = SignInAttempt.objects.create(username=username, address=address, attempted_at=now)
+    attempt = SignInAttempt.objects.create(
+        username=username, address=address or "", attempted_at=now
+    )
     waits = [
         _wait(
             SignInAttempt.objects.for_username(username),
             settings.SIGN_IN_FAILURES_PER_USERNAME,
             window_start,
             now,
-        ),
-        _wait(
-            SignInAttempt.objects.for_address(address),
-            settings.SIGN_IN_FAILURES_PER_ADDRESS,
-            window_start,
-            now,
-        ),
+        )
     ]
+    if address is not None:
+        waits.append(
+            _wait(
+                SignInAttempt.objects.for_address(address),
+                settings.SIGN_IN_FAILURES_PER_ADDRESS,
+                window_start,
+                now,
+            )
+        )
     retry_after = max(waits)
     if retry_after:
         attempt.delete()

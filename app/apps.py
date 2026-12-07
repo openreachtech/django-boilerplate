@@ -29,3 +29,5 @@ class BackendAppConfig(AppConfig):
         ):
             if getattr(settings, name) < 1:
                 stop(f"{name} must be at least 1.")
+        if settings.SIGN_IN_TRUSTED_PROXY_HOPS < 0:
+            stop("SIGN_IN_TRUSTED_PROXY_HOPS cannot be negative.")

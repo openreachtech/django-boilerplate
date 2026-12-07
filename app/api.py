@@ -160,7 +160,8 @@ def login_view(request: HttpRequest) -> JsonResponse:
             status=400,
         )
     username = serializer.validated_data["username"]
-    retry_after = sign_in_limit.begin(username, request.META.get("REMOTE_ADDR", ""), timezone.now())
+    address = sign_in_limit.client_address(request)
+    retry_after = sign_in_limit.begin(username, address, timezone.now())
     if retry_after is not None:
         audit.auth_refused(request, "too_many_attempts", code="too_many_requests")
         response = JsonResponse(

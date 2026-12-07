@@ -48,12 +48,12 @@ def _common(request: HttpRequest, principal: Principal | None) -> dict[str, Any]
     }
 
 
-def auth_refused(request: HttpRequest, reason: str) -> None:
+def auth_refused(request: HttpRequest, reason: str, code: str = "unauthorized") -> None:
     record(
         "auth.refused",
         severity="WARNING",
         reason=reason,
-        code="unauthorized",
+        code=code,
         **_common(request, None),
     )
 

@@ -22,3 +22,10 @@ class BackendAppConfig(AppConfig):
             stop("SERVED_STUB_ACTIONS is usable only with DEBUG on a local machine.")
         if settings.DATABASE_POOL_MAX < 0:
             stop("DATABASE_POOL_MAX cannot be negative.")
+        for name in (
+            "SIGN_IN_FAILURES_PER_USERNAME",
+            "SIGN_IN_FAILURES_PER_ADDRESS",
+            "SIGN_IN_FAILURE_WINDOW_SECONDS",
+        ):
+            if getattr(settings, name) < 1:
+                stop(f"{name} must be at least 1.")

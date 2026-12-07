@@ -8,9 +8,10 @@ from django.contrib.auth import authenticate as authenticate_credentials
 from django.contrib.auth import login as start_session
 from django.contrib.auth import logout as end_session
 from django.http import HttpRequest, JsonResponse
+from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
 
-from app import audit, stubs
+from app import audit, sign_in_limit, stubs
 from app.actions import ActionError, ActionHandler, items
 from app.arguments import LoginArgumentsSerializer, flatten_errors, validate_arguments
 from app.auth import (
@@ -158,14 +159,24 @@ def login_view(request: HttpRequest) -> JsonResponse:
             {"detail": "Invalid credentials payload.", "fields": flatten_errors(serializer.errors)},
             status=400,
         )
+    username = serializer.validated_data["username"]
+    retry_after = sign_in_limit.begin(username, request.META.get("REMOTE_ADDR", ""), timezone.now())
+    if retry_after is not None:
+        audit.auth_refused(request, "too_many_attempts", code="too_many_requests")
+        response = JsonResponse(
+            {"detail": "Too many sign-in attempts. Try again later."}, status=429
+        )
+        response["Retry-After"] = str(retry_after)
+        return response
     user = authenticate_credentials(
         request,
-        username=serializer.validated_data["username"],
+        username=username,
         password=serializer.validated_data["password"],
     )
     if user is None:
         audit.auth_refused(request, "invalid_credentials")
         return JsonResponse({"detail": "Invalid username or password."}, status=401)
+    sign_in_limit.clear(username)
     start_session(request, user)
     principal = Principal(user_id=user.pk, username=user.get_username(), email=user.email)
     response = JsonResponse(_me_payload(principal), json_dumps_params={"ensure_ascii": False})

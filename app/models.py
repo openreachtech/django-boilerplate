@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from django.conf import settings
 from django.db import models
 
@@ -108,3 +110,39 @@ class Item(models.Model):
 
     def __str__(self) -> str:
         return f"{self.code} ({self.status})"
+
+
+class SignInAttemptQuerySet(models.QuerySet):
+    def for_username(self, username: str) -> SignInAttemptQuerySet:
+        return self.filter(username=username)
+
+    def for_address(self, address: str) -> SignInAttemptQuerySet:
+        return self.filter(address=address)
+
+    def after(self, moment: datetime) -> SignInAttemptQuerySet:
+        return self.filter(attempted_at__gt=moment)
+
+    def not_after(self, moment: datetime) -> SignInAttemptQuerySet:
+        return self.filter(attempted_at__lte=moment)
+
+
+class SignInAttempt(models.Model):
+    """One sign-in attempt not known to succeed. A success deletes its username's rows."""
+
+    username = models.CharField(max_length=150, verbose_name="username")
+    address = models.CharField(max_length=45, verbose_name="client address")
+    attempted_at = models.DateTimeField(verbose_name="attempted at")
+
+    objects = SignInAttemptQuerySet.as_manager()
+
+    class Meta:
+        verbose_name = "sign-in attempt"
+        verbose_name_plural = "sign-in attempts"
+        indexes = [
+            models.Index(fields=["username", "attempted_at"], name="signinattempt_username_at"),
+            models.Index(fields=["address", "attempted_at"], name="signinattempt_address_at"),
+            models.Index(fields=["attempted_at"], name="signinattempt_at"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.username} from {self.address}"

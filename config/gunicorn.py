@@ -7,6 +7,7 @@ threads = 4
 graceful_timeout = 8
 timeout = 30
 accesslog = "-"
+access_log_format = "%(m)s %(U)s %(s)s %(L)ss"
 errorlog = "-"
 
 logconfig_dict = {
@@ -46,3 +47,6 @@ def worker_exit(server, worker) -> None:
     from django.db import connections
 
     connections.close_all()
+    for conn in connections.all(initialized_only=True):
+        if hasattr(conn, "close_pool"):
+            conn.close_pool()

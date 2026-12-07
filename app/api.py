@@ -12,7 +12,7 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
 from app import audit, stubs
-from app.actions import ActionError, ActionHandler
+from app.actions import ActionError, ActionHandler, items
 from app.arguments import LoginArgumentsSerializer, flatten_errors, validate_arguments
 from app.auth import DEV_AS_COOKIE, Principal, authenticate, may_write, scope
 from app.contracts import HealthzResponse, LogoutResponse, MeResponse
@@ -22,7 +22,9 @@ PUBLIC_PATHS: frozenset[str] = frozenset({"api/healthz", "api/v1/login"})
 
 READ_ONLY_ACTIONS: frozenset[str] = frozenset({"list_items"})
 
-ACTIONS: dict[str, ActionHandler] = {}
+ACTIONS: dict[str, ActionHandler] = {
+    "list_items": items.list_items,
+}
 
 STUB_ACTIONS = stubs.STUB_ACTIONS
 

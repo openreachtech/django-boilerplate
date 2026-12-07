@@ -127,9 +127,9 @@ def test_list_items_stub_is_served_through_the_endpoint_in_debug(call_as_reader,
 
 
 @pytest.mark.django_db
-def test_list_items_stub_is_unknown_when_debug_is_false(call_as_reader, settings):
+def test_list_items_stub_is_not_served_when_debug_is_false(call_as_reader, settings):
     settings.DEBUG = False
     settings.SERVED_STUB_ACTIONS = ["list_items"]
     response = call_as_reader("list_items")
-    assert response.status_code == 400
-    assert response.json() == {"detail": "unknown action: list_items"}
+    assert response.status_code == 200
+    assert response.json()["result"] == {"items": [], "limit": 20, "offset": 0, "total": 0}

@@ -5,6 +5,7 @@ Protects:
 - DEV_LOGIN and SERVED_STUB_ACTIONS require DEBUG on a local machine
 - a wildcard in ALLOWED_HOSTS and a negative DATABASE_POOL_MAX are refused
 - a sign-in limit or window below one is refused
+- a negative SIGN_IN_TRUSTED_PROXY_HOPS is refused
 - an empty DJANGO_SECRET_KEY fails when config.settings is imported with DEBUG off
 - .env is read locally and never when K_SERVICE is set
 """
@@ -125,6 +126,12 @@ def test_negative_database_pool_max_is_refused(settings):
 def test_a_sign_in_limit_below_one_is_refused(settings, name):
     setattr(settings, name, 0)
     with pytest.raises(ImproperlyConfigured, match=name):
+        _ready()
+
+
+def test_a_negative_trusted_proxy_hop_count_is_refused(settings):
+    settings.SIGN_IN_TRUSTED_PROXY_HOPS = -1
+    with pytest.raises(ImproperlyConfigured, match="SIGN_IN_TRUSTED_PROXY_HOPS"):
         _ready()
 
 

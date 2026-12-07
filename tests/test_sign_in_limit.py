@@ -9,6 +9,9 @@ Protects:
 - a successful sign-in clears its username's failures and no other username's
 - a failed sign-in records one attempt; an invalid payload records none
 - the limits and the window come from settings
+- behind SIGN_IN_TRUSTED_PROXY_HOPS proxies the address is that entry from the right of
+  X-Forwarded-For, so clients behind one proxy count apart and a spoofed left entry changes nothing
+- without a trustworthy entry the address count is skipped and the username count still holds
 """
 
 import json
@@ -16,8 +19,10 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from django.contrib.sessions.models import Session
+from django.test import RequestFactory
 from django.utils import timezone
 
+from app import sign_in_limit
 from app.models import SignInAttempt
 
 pytestmark = pytest.mark.django_db
@@ -25,6 +30,7 @@ pytestmark = pytest.mark.django_db
 LOGIN = "/api/v1/login"
 NOW = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 TOO_MANY = {"detail": "Too many sign-in attempts. Try again later."}
+PROXY = "10.0.0.1"
 
 
 @pytest.fixture(autouse=True)
@@ -174,3 +180,132 @@ def test_the_defaults_are_5_per_username_and_20_per_address_in_15_minutes(settin
     assert settings.SIGN_IN_FAILURES_PER_USERNAME == 5
     assert settings.SIGN_IN_FAILURES_PER_ADDRESS == 20
     assert settings.SIGN_IN_FAILURE_WINDOW_SECONDS == 900
+
+
+def test_the_default_trusts_no_proxy_outside_a_deployment(settings):
+    assert settings.SIGN_IN_TRUSTED_PROXY_HOPS == 0
+
+
+@pytest.mark.parametrize(
+    ("hops", "forwarded_for", "expected"),
+    [
+        (0, "203.0.113.9", PROXY),
+        (1, "203.0.113.9", "203.0.113.9"),
+        (1, " 198.51.100.4 , 203.0.113.9 ", "203.0.113.9"),
+        (2, "198.51.100.4, 203.0.113.9", "198.51.100.4"),
+        (1, "2001:db8::1", "2001:db8::1"),
+        (1, None, None),
+        (1, "", None),
+        (1, "198.51.100.4, ", None),
+        (2, "203.0.113.9", None),
+        (1, "not-an-address", None),
+    ],
+)
+def test_the_client_address_is_the_trusted_hop_from_the_right(
+    settings, hops, forwarded_for, expected
+):
+    settings.SIGN_IN_TRUSTED_PROXY_HOPS = hops
+    headers = {} if forwarded_for is None else {"HTTP_X_FORWARDED_FOR": forwarded_for}
+    request = RequestFactory().post(LOGIN, REMOTE_ADDR=PROXY, **headers)
+    assert sign_in_limit.client_address(request) == expected
+
+
+def test_two_clients_behind_one_proxy_are_counted_apart(client, writer, settings):
+    settings.SIGN_IN_TRUSTED_PROXY_HOPS = 1
+    for index in range(20):
+        _seed(60, username=f"user{index}", address="198.51.100.4")
+
+    limited = _login(
+        client,
+        "writer",
+        "writer-test-password",
+        REMOTE_ADDR=PROXY,
+        HTTP_X_FORWARDED_FOR="198.51.100.4",
+    )
+    other = _login(
+        client,
+        "writer",
+        "writer-test-password",
+        REMOTE_ADDR=PROXY,
+        HTTP_X_FORWARDED_FOR="203.0.113.9",
+    )
+
+    assert limited.status_code == 429
+    assert other.status_code == 200
+
+
+def test_a_failed_sign_in_behind_the_proxy_records_the_forwarded_address(client, reader, settings):
+    settings.SIGN_IN_TRUSTED_PROXY_HOPS = 1
+    response = _login(
+        client,
+        "reader",
+        "wrong",
+        REMOTE_ADDR=PROXY,
+        HTTP_X_FORWARDED_FOR="192.0.2.50, 203.0.113.9",
+    )
+    assert response.status_code == 401
+    assert _attempts() == [("reader", "203.0.113.9", NOW)]
+
+
+def test_a_spoofed_left_entry_cannot_change_the_counted_address(client, writer, settings):
+    settings.SIGN_IN_TRUSTED_PROXY_HOPS = 1
+    for index in range(20):
+        _seed(60, username=f"user{index}", address="198.51.100.4")
+    before = _attempts()
+
+    response = _login(
+        client,
+        "writer",
+        "writer-test-password",
+        REMOTE_ADDR=PROXY,
+        HTTP_X_FORWARDED_FOR="203.0.113.9, 198.51.100.4",
+    )
+
+    assert response.status_code == 429
+    assert response.json() == TOO_MANY
+    assert Session.objects.count() == 0
+    assert _attempts() == before
+
+
+def test_without_the_header_the_address_count_is_skipped(client, writer, settings):
+    settings.SIGN_IN_TRUSTED_PROXY_HOPS = 1
+    for index in range(20):
+        _seed(60, username=f"user{index}", address=PROXY)
+        _seed(60, username=f"other{index}", address="")
+    response = _login(client, "writer", "writer-test-password", REMOTE_ADDR=PROXY)
+    assert response.status_code == 200
+
+
+def test_without_the_header_the_username_limit_still_refuses(client, reader, settings):
+    settings.SIGN_IN_TRUSTED_PROXY_HOPS = 1
+    _seed(60, 60, 60, 60, 60, address="")
+    before = _attempts()
+
+    response = _login(client, "reader", "reader-test-password", REMOTE_ADDR=PROXY)
+
+    assert response.status_code == 429
+    assert response["Retry-After"] == "840"
+    assert Session.objects.count() == 0
+    assert _attempts() == before
+
+
+def test_a_failed_sign_in_without_a_trusted_address_records_an_empty_address(
+    client, reader, settings
+):
+    settings.SIGN_IN_TRUSTED_PROXY_HOPS = 1
+    assert _login(client, "reader", "wrong", REMOTE_ADDR=PROXY).status_code == 401
+    assert _attempts() == [("reader", "", NOW)]
+
+
+def test_with_no_trusted_proxy_the_forwarded_header_is_ignored(client, writer, settings):
+    settings.SIGN_IN_TRUSTED_PROXY_HOPS = 0
+    for index in range(20):
+        _seed(60, username=f"user{index}", address="192.0.2.7")
+    response = _login(
+        client,
+        "writer",
+        "writer-test-password",
+        REMOTE_ADDR="192.0.2.7",
+        HTTP_X_FORWARDED_FOR="203.0.113.9",
+    )
+    assert response.status_code == 429

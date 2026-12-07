@@ -114,9 +114,10 @@ def test_login_refuses_request_without_csrf_token(reader):
 
 @pytest.mark.django_db
 def test_login_refuses_bad_json_and_invalid_fields(client):
-    bad_json = client.post("/api/v1/login", data="not json", content_type="application/json")
-    assert bad_json.status_code == 400
-    assert bad_json.json() == {"detail": "The body is not JSON."}
+    for payload in ("not json", b"\x80\x81"):
+        bad_json = client.post("/api/v1/login", data=payload, content_type="application/json")
+        assert bad_json.status_code == 400
+        assert bad_json.json() == {"detail": "The body is not JSON."}
 
     missing = client.post(
         "/api/v1/login", data=json.dumps({"username": "reader"}), content_type="application/json"
@@ -124,6 +125,32 @@ def test_login_refuses_bad_json_and_invalid_fields(client):
     assert missing.status_code == 400
     assert "fields" in missing.json()
     assert "password" in missing.json()["fields"]
+
+
+@pytest.mark.django_db
+def test_login_accepts_long_django_passwords_up_to_4096_chars(client):
+    from django.contrib.auth import get_user_model
+
+    long_secret = "p" * 200
+    get_user_model().objects.create_user(
+        username="longpass",
+        email="longpass@example.com",
+        password=long_secret,
+    )
+    ok = client.post(
+        "/api/v1/login",
+        data=json.dumps({"username": "longpass", "password": long_secret}),
+        content_type="application/json",
+    )
+    assert ok.status_code == 200
+
+    too_long = client.post(
+        "/api/v1/login",
+        data=json.dumps({"username": "longpass", "password": "p" * 4097}),
+        content_type="application/json",
+    )
+    assert too_long.status_code == 400
+    assert "password" in too_long.json()["fields"]
 
 
 @pytest.mark.django_db

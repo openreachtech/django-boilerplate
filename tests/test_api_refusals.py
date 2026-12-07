@@ -37,11 +37,21 @@ def test_a_call_without_an_account_header_is_refused_with_400(client, reader):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("value", ["abc", "-1", "1.5", "1 2", "9" * 19])
+@pytest.mark.parametrize(
+    "value", ["0", "01", "abc", "-1", "1.5", "1 2", "9223372036854775808", "9" * 19, "9" * 20]
+)
 def test_a_malformed_account_header_is_refused_with_400(client, reader, value):
     client.force_login(reader)
     response = _post(client, {"action": "anything"}, **{"X-Customer-Id": value})
     assert response.status_code == 400
+
+
+@pytest.mark.django_db
+def test_the_max_signed_64_bit_customer_id_reaches_membership_check(client, reader):
+    client.force_login(reader)
+    response = _post(client, {"action": "anything"}, **{"X-Customer-Id": "9223372036854775807"})
+    assert response.status_code == 403
+    assert response.json() == {"detail": "You do not have access to this customer."}
 
 
 @pytest.mark.django_db
@@ -68,11 +78,12 @@ def test_an_unknown_action_is_refused_with_400(call_as_reader):
 
 
 @pytest.mark.django_db
-def test_a_body_that_is_not_json_is_refused_with_400(client, reader, customer):
+@pytest.mark.parametrize("payload", ["not json", b"\x80\x81"])
+def test_a_body_that_is_not_json_is_refused_with_400(client, reader, customer, payload):
     client.force_login(reader)
     response = client.post(
         CALL,
-        data="not json",
+        data=payload,
         content_type="application/json",
         headers={"X-Customer-Id": str(customer.id)},
     )

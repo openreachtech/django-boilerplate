@@ -47,7 +47,7 @@ def choose(request: HttpRequest) -> JsonResponse:
     if request.content_type == "application/json":
         try:
             body = json.loads(request.body or b"{}")
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
             return JsonResponse({"detail": "The body is not JSON."}, status=400)
         if not isinstance(body, dict):
             return JsonResponse({"detail": "Send an object."}, status=400)

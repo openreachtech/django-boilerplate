@@ -33,14 +33,14 @@ class LoginArgumentsSerializer(StrictSerializer):
         },
     )
     password = serializers.CharField(
-        max_length=128,
+        max_length=4096,
         trim_whitespace=False,
         error_messages={
             "required": "Enter your password.",
             "blank": "Enter your password.",
             "null": "Enter your password.",
             "invalid": "Enter a valid password.",
-            "max_length": "Enter at most 128 characters.",
+            "max_length": "Enter at most 4096 characters.",
         },
     )
 

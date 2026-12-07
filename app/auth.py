@@ -12,7 +12,8 @@ from app import audit
 from app.models import Membership
 
 CUSTOMER_HEADER = "X-Customer-Id"
-CUSTOMER_ID_PATTERN = re.compile(r"[0-9]{1,18}")
+CUSTOMER_ID_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
+MAX_CUSTOMER_ID = 9_223_372_036_854_775_807
 DEV_AS_COOKIE = "app_dev_as"
 DEV_AS_SALT = "app-dev-login"
 
@@ -38,7 +39,7 @@ def dev_login_allowed() -> bool:
 def _authenticate_dev(
     request: HttpRequest,
 ) -> tuple[Principal | None, JsonResponse | None, bool]:
-    if DEV_AS_COOKIE in request.COOKIES:
+    if request.COOKIES.get(DEV_AS_COOKIE):
         try:
             username = request.get_signed_cookie(DEV_AS_COOKIE, salt=DEV_AS_SALT)
         except BadSignature:
@@ -80,7 +81,7 @@ def scope(
         return None, JsonResponse(
             {"detail": f"The {CUSTOMER_HEADER} header is required."}, status=400
         )
-    if not CUSTOMER_ID_PATTERN.fullmatch(raw):
+    if not CUSTOMER_ID_PATTERN.fullmatch(raw) or int(raw) > MAX_CUSTOMER_ID:
         return None, JsonResponse(
             {"detail": f"The {CUSTOMER_HEADER} header must be a number."}, status=400
         )

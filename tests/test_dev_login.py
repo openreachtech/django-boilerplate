@@ -12,7 +12,7 @@ import json
 
 import pytest
 from django.contrib.auth import get_user_model
-from django.core.signing import Signer
+from django.http import HttpResponse
 from django.urls import clear_url_caches
 
 import config.urls
@@ -20,6 +20,12 @@ from app import api, arguments
 from app.auth import DEV_AS_COOKIE, DEV_AS_SALT
 
 pytestmark = pytest.mark.django_db
+
+
+def _signed_dev_cookie(username: str) -> str:
+    response = HttpResponse()
+    response.set_signed_cookie(DEV_AS_COOKIE, username, salt=DEV_AS_SALT)
+    return response.cookies[DEV_AS_COOKIE].value
 
 
 @pytest.fixture
@@ -47,7 +53,7 @@ def test_dev_cookie_is_ignored_when_deployed(client, reader, settings):
     settings.DEPLOYED = True
     settings.DEBUG = False
     settings.DEV_LOGIN = False
-    client.cookies[DEV_AS_COOKIE] = Signer(salt=DEV_AS_SALT).sign(reader.username)
+    client.cookies[DEV_AS_COOKIE] = _signed_dev_cookie(reader.username)
     assert client.get("/api/dev/login").status_code == 404
     assert client.get("/api/v1/me").status_code == 401
 
@@ -111,12 +117,52 @@ def test_stranger_via_dev_login_has_no_customer_access(enable_dev_login, client,
     assert response.status_code == 403
 
 
-def test_tampered_and_unknown_dev_cookies_answer_401(enable_dev_login, client):
+def test_tampered_and_unknown_dev_cookies_answer_401(enable_dev_login, client, audit_lines):
     client.cookies[DEV_AS_COOKIE] = "tampered:value"
     assert client.get("/api/v1/me").status_code == 401
+    assert [line["reason"] for line in audit_lines()] == ["invalid_dev_cookie"]
 
-    client.cookies[DEV_AS_COOKIE] = Signer(salt=DEV_AS_SALT).sign("no-such-user")
+    client.cookies[DEV_AS_COOKIE] = _signed_dev_cookie("no-such-user")
     assert client.get("/api/v1/me").status_code == 401
+    assert [line["reason"] for line in audit_lines()] == ["invalid_dev_cookie", "unknown_dev_user"]
+
+
+def test_real_login_and_logout_clear_dev_cookie(enable_dev_login, client, reader, writer):
+    client.post(
+        "/api/dev/login/choose",
+        data=json.dumps({"username": "reader"}),
+        content_type="application/json",
+    )
+    assert client.get("/api/v1/me").json()["user"]["username"] == "reader"
+
+    login_response = client.post(
+        "/api/v1/login",
+        data=json.dumps({"username": "writer", "password": "writer-test-password"}),
+        content_type="application/json",
+    )
+    assert login_response.status_code == 200
+    assert client.get("/api/v1/me").json()["user"]["username"] == "writer"
+
+    client.post(
+        "/api/dev/login/choose",
+        data=json.dumps({"username": "reader"}),
+        content_type="application/json",
+    )
+    assert client.get("/api/v1/me").json()["user"]["username"] == "reader"
+
+    logout_response = client.post("/api/v1/logout")
+    assert logout_response.status_code == 200
+    assert client.get("/api/v1/me").status_code == 401
+
+
+def test_dev_login_choose_refuses_invalid_utf8_json_body(enable_dev_login, client):
+    response = client.post(
+        "/api/dev/login/choose",
+        data=b"\x80\x81",
+        content_type="application/json",
+    )
+    assert response.status_code == 400
+    assert response.json() == {"detail": "The body is not JSON."}
 
 
 def test_dev_login_as_setting_resolves_user_and_audits_warning(

@@ -14,7 +14,7 @@ from django.views.decorators.http import require_GET, require_POST
 from app import audit, stubs
 from app.actions import ActionError, ActionHandler
 from app.arguments import LoginArgumentsSerializer, flatten_errors, validate_arguments
-from app.auth import Principal, authenticate, may_write, scope
+from app.auth import DEV_AS_COOKIE, Principal, authenticate, may_write, scope
 from app.contracts import HealthzResponse, LogoutResponse, MeResponse
 from app.models import Membership
 
@@ -36,7 +36,7 @@ def csrf_failure(request: HttpRequest, reason: str = "") -> JsonResponse:
 def _body(request: HttpRequest) -> tuple[dict[str, Any] | None, JsonResponse | None]:
     try:
         body = json.loads(request.body or b"{}")
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return None, JsonResponse({"detail": "The body is not JSON."}, status=400)
     if not isinstance(body, dict) or not isinstance(body.get("action"), str):
         return None, JsonResponse({"detail": "The body needs an action."}, status=400)
@@ -134,7 +134,7 @@ def me(request: HttpRequest) -> JsonResponse:
 def login_view(request: HttpRequest) -> JsonResponse:
     try:
         body = json.loads(request.body or b"{}")
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return JsonResponse({"detail": "The body is not JSON."}, status=400)
     serializer = LoginArgumentsSerializer(data=body)
     if not serializer.is_valid():
@@ -152,7 +152,9 @@ def login_view(request: HttpRequest) -> JsonResponse:
         return JsonResponse({"detail": "Invalid username or password."}, status=401)
     start_session(request, user)
     principal = Principal(user_id=user.pk, username=user.get_username(), email=user.email)
-    return JsonResponse(_me_payload(principal), json_dumps_params={"ensure_ascii": False})
+    response = JsonResponse(_me_payload(principal), json_dumps_params={"ensure_ascii": False})
+    response.delete_cookie(DEV_AS_COOKIE)
+    return response
 
 
 @require_POST
@@ -161,5 +163,7 @@ def logout_view(request: HttpRequest) -> JsonResponse:
     if err:
         return err
     end_session(request)
-    response: LogoutResponse = {"ok": True}
-    return JsonResponse(response)
+    payload: LogoutResponse = {"ok": True}
+    response = JsonResponse(payload)
+    response.delete_cookie(DEV_AS_COOKIE)
+    return response

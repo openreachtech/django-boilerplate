@@ -9,7 +9,6 @@ from django.contrib.auth import login as start_session
 from django.contrib.auth import logout as end_session
 from django.http import HttpRequest, JsonResponse
 from django.views.decorators.csrf import ensure_csrf_cookie
-from django.views.decorators.http import require_GET, require_POST
 
 from app import audit, stubs
 from app.actions import ActionError, ActionHandler, items
@@ -24,6 +23,7 @@ from app.auth import (
     scope,
 )
 from app.contracts import HealthzResponse, LogoutResponse, MeResponse
+from app.methods import require_get, require_post
 from app.models import Membership
 
 PUBLIC_PATHS: frozenset[str] = frozenset({"api/healthz", "api/v1/login"})
@@ -99,7 +99,7 @@ def _me_payload(principal: Principal) -> MeResponse:
     }
 
 
-@require_POST
+@require_post
 def call(request: HttpRequest) -> JsonResponse:
     principal, err = authenticate(request)
     if err:
@@ -132,14 +132,14 @@ def call(request: HttpRequest) -> JsonResponse:
     return _envelope(action, is_error, result)
 
 
-@require_GET
+@require_get
 def healthz(request: HttpRequest) -> JsonResponse:
     response: HealthzResponse = {"ok": True}
     return JsonResponse(response)
 
 
 @ensure_csrf_cookie
-@require_GET
+@require_get
 def me(request: HttpRequest) -> JsonResponse:
     principal, err = authenticate(request)
     if err:
@@ -147,7 +147,7 @@ def me(request: HttpRequest) -> JsonResponse:
     return JsonResponse(_me_payload(principal), json_dumps_params={"ensure_ascii": False})
 
 
-@require_POST
+@require_post
 def login_view(request: HttpRequest) -> JsonResponse:
     body, err = _load_json_body(request)
     if err:
@@ -175,7 +175,7 @@ def login_view(request: HttpRequest) -> JsonResponse:
     return response
 
 
-@require_POST
+@require_post
 def logout_view(request: HttpRequest) -> JsonResponse:
     _, err = authenticate(request)
     if err:

@@ -175,6 +175,7 @@ def login_view(request: HttpRequest) -> JsonResponse:
         password=serializer.validated_data["password"],
     )
     if user is None:
+        sign_in_limit.record_failure(username, address, timezone.now())
         audit.auth_refused(request, "invalid_credentials")
         return JsonResponse({"detail": "Invalid username or password."}, status=401)
     sign_in_limit.clear(username)

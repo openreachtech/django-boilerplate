@@ -27,17 +27,13 @@ def client_address(request: HttpRequest) -> str | None:
 
 
 def begin(username: str, address: str | None, now: datetime) -> int | None:
-    """Record an attempt before the password check, so concurrent attempts count one another, or
-    record nothing and answer the seconds to wait once a limit is reached."""
-    window = timedelta(seconds=settings.SIGN_IN_FAILURE_WINDOW_SECONDS)
-    window_start = now - window
+    """Answer the seconds to wait once a limit is reached, else None, recording nothing, so parallel
+    attempts may overshoot a limit by the number in flight but none is wrongly refused."""
+    window_start = now - timedelta(seconds=settings.SIGN_IN_FAILURE_WINDOW_SECONDS)
     SignInAttempt.objects.not_after(window_start).delete()
-    attempt = SignInAttempt.objects.create(
-        username=username, address=address or "", attempted_at=now
-    )
     waits = [
         _wait(
-            SignInAttempt.objects.for_username(username),
+            SignInAttempt.objects.for_username(username).not_cleared(),
             settings.SIGN_IN_FAILURES_PER_USERNAME,
             window_start,
             now,
@@ -52,28 +48,29 @@ def begin(username: str, address: str | None, now: datetime) -> int | None:
                 now,
             )
         )
-    retry_after = max(waits)
-    if retry_after:
-        attempt.delete()
-        return retry_after
-    return None
+    return max(waits) or None
+
+
+def record_failure(username: str, address: str | None, now: datetime) -> None:
+    """Count a sign-in whose password check failed."""
+    SignInAttempt.objects.create(username=username, address=address or "", attempted_at=now)
 
 
 def clear(username: str) -> None:
-    """Forget the failures of a username that has just signed in."""
-    SignInAttempt.objects.for_username(username).delete()
+    """Reset the username count of a username that has just signed in, keeping the address count."""
+    SignInAttempt.objects.for_username(username).not_cleared().update(cleared=True)
 
 
 def _wait(
     attempts: SignInAttemptQuerySet, limit: int, window_start: datetime, now: datetime
 ) -> int:
-    """Answer 0 when at most `limit` attempts fall in the window, else the seconds to wait."""
-    beyond_limit = list(
+    """Answer 0 when fewer than `limit` failures fall in the window, else the seconds to wait."""
+    at_limit = list(
         attempts.after(window_start)
         .order_by("-attempted_at", "-id")
-        .values_list("attempted_at", flat=True)[limit : limit + 1]
+        .values_list("attempted_at", flat=True)[limit - 1 : limit]
     )
-    if not beyond_limit:
+    if not at_limit:
         return 0
-    leaves_window_at = beyond_limit[0] + (now - window_start)
+    leaves_window_at = at_limit[0] + (now - window_start)
     return max(1, math.ceil((leaves_window_at - now).total_seconds()))

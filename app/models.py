@@ -125,13 +125,17 @@ class SignInAttemptQuerySet(models.QuerySet):
     def not_after(self, moment: datetime) -> SignInAttemptQuerySet:
         return self.filter(attempted_at__lte=moment)
 
+    def not_cleared(self) -> SignInAttemptQuerySet:
+        return self.filter(cleared=False)
+
 
 class SignInAttempt(models.Model):
-    """One sign-in attempt not known to succeed. A success deletes its username's rows."""
+    """One failed sign-in. A success clears its username's rows, which still count per address."""
 
     username = models.CharField(max_length=150, verbose_name="username")
     address = models.CharField(max_length=45, verbose_name="client address")
     attempted_at = models.DateTimeField(verbose_name="attempted at")
+    cleared = models.BooleanField(default=False, verbose_name="cleared by a sign-in")
 
     objects = SignInAttemptQuerySet.as_manager()
 

@@ -52,7 +52,7 @@ uv run python manage.py migrate
 | POST | `/api/v1/logout` | Session + CSRF | Ends the current DB session |
 | POST | `/api/v1/call` | Session + CSRF + `X-Customer-Id` | Action endpoint (`action-call@1`) |
 
-A method a route does not accept answers 405 with `{"detail": ...}` and the `Allow` header. The CSRF check runs first, so a state-changing method (POST, PUT, PATCH, DELETE) sent without a valid CSRF token answers 403 `{"detail": "CSRF verification failed."}` without `Allow` instead.
+The method check runs before CSRF verification, so a method a route does not accept answers 405 with `{"detail": "This method is not allowed."}` and the `Allow` header even without a CSRF token. A state-changing method the route does accept (such as `POST` on `/api/v1/login`, `/api/v1/logout`, or `/api/v1/call`) still requires a valid CSRF token and answers 403 `{"detail": "CSRF verification failed."}` without `Allow` when the token is missing or invalid.
 
 Failed sign-ins are counted in the database, so every copy of the service shares the count. Within `SIGN_IN_FAILURE_WINDOW_SECONDS` (default 900), a username with `SIGN_IN_FAILURES_PER_USERNAME` failures (default 5) or a client address with `SIGN_IN_FAILURES_PER_ADDRESS` failures (default 20) is refused with 429, whether the username exists or not. A successful sign-in resets that username's count, while the address count keeps those failures. The limit is checked before the password and a failure is recorded after it, so parallel attempts may overshoot a limit by the number in flight but none is refused while an attempt remains.
 

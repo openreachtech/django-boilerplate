@@ -5,14 +5,18 @@ Protects:
 - /api/healthz answers a constant without login
 - /api/v1/me sets the CSRF cookie even on 401 and lists only the caller's accounts ordered by name
 - /api/v1/login and /api/v1/logout enforce CSRF, validate inputs, and manage DB sessions
-- every route answers 405 to a method it does not accept, as JSON with the Allow header
+- every route answers 405 to a method it does not accept before CSRF runs, as JSON with Allow
 """
 
 import json
+import logging
+import types
 
 import pytest
-from django.test import Client
-from django.urls import URLPattern, URLResolver, include, path
+from django.contrib.sessions.models import Session
+from django.http import HttpResponse
+from django.test import Client, override_settings
+from django.urls import URLPattern, URLResolver, clear_url_caches, include, path
 
 from app.api import PUBLIC_PATHS
 from app.contracts import MeResponse
@@ -22,7 +26,9 @@ from tests.helpers import assert_shape
 
 HTTP_METHODS = ("get", "post", "put", "patch", "delete", "head", "options", "trace")
 METHODS_WITH_BODY = ("get", "post", "put", "patch", "delete", "options", "trace")
+UNSAFE_METHODS = ("post", "put", "patch", "delete")
 NOT_ALLOWED = {"detail": "This method is not allowed."}
+CSRF_FAILED = {"detail": "CSRF verification failed."}
 
 
 def _iter_routes(patterns, prefix: str = "") -> list[str]:
@@ -34,6 +40,16 @@ def _iter_routes(patterns, prefix: str = "") -> list[str]:
         elif isinstance(entry, URLPattern):
             routes.append(joined)
     return routes
+
+
+def _iter_callbacks(patterns):
+    callbacks = []
+    for entry in patterns:
+        if isinstance(entry, URLResolver):
+            callbacks.extend(_iter_callbacks(entry.url_patterns))
+        elif isinstance(entry, URLPattern):
+            callbacks.append((str(entry.pattern), entry.callback))
+    return callbacks
 
 
 ALL_ROUTES = sorted(_iter_routes(urlpatterns))
@@ -166,7 +182,10 @@ def test_login_refuses_request_without_csrf_token(reader):
         content_type="application/json",
     )
     assert response.status_code == 403
-    assert response.json() == {"detail": "CSRF verification failed."}
+    assert response.json() == CSRF_FAILED
+    assert "Allow" not in response
+    assert Session.objects.count() == 0
+    assert csrf_client.get("/api/v1/me").status_code == 401
 
 
 @pytest.mark.django_db
@@ -250,6 +269,9 @@ def test_login_and_logout_round_trip_with_csrf(reader, customer):
     rotated_token = csrf_client.cookies["csrftoken"].value
     logout_no_csrf = csrf_client.post("/api/v1/logout")
     assert logout_no_csrf.status_code == 403
+    assert logout_no_csrf.json() == CSRF_FAILED
+    assert "Allow" not in logout_no_csrf
+    assert csrf_client.get("/api/v1/me").status_code == 200
 
     logout_response = csrf_client.post(
         "/api/v1/logout",
@@ -265,3 +287,114 @@ def test_login_and_logout_refuse_get(client, reader):
     assert client.get("/api/v1/login").status_code == 405
     client.force_login(reader)
     assert client.get("/api/v1/logout").status_code == 405
+
+
+def test_every_route_declares_allowed_methods():
+    callbacks = _iter_callbacks(urlpatterns)
+    assert callbacks
+    for route, callback in callbacks:
+        allowed = getattr(callback, "allowed_methods", None)
+        assert isinstance(allowed, tuple) and allowed, route
+        assert all(isinstance(method, str) and method.isupper() for method in allowed), route
+
+
+def test_method_not_allowed_middleware_runs_before_csrf_middleware(settings):
+    method_idx = settings.MIDDLEWARE.index("app.middleware.MethodNotAllowedMiddleware")
+    csrf_idx = settings.MIDDLEWARE.index("django.middleware.csrf.CsrfViewMiddleware")
+    assert method_idx < csrf_idx
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("route_path", [f"/{route}" for route in ALL_ROUTES])
+def test_every_route_answers_405_before_csrf_on_unaccepted_methods(route_path):
+    csrf_client = Client(enforce_csrf_checks=True)
+    responses = {method: getattr(csrf_client, method)(route_path) for method in METHODS_WITH_BODY}
+    allow_headers = {r["Allow"] for r in responses.values() if r.status_code == 405}
+    assert len(allow_headers) == 1, route_path
+    allow_header = next(iter(allow_headers))
+    allowed = {m.strip().lower() for m in allow_header.split(",")}
+
+    for method, response in responses.items():
+        if method not in allowed:
+            assert response.status_code == 405, (route_path, method)
+            assert response["Content-Type"] == "application/json", (route_path, method)
+            assert response.json() == NOT_ALLOWED, (route_path, method)
+            assert response["Allow"] == allow_header, (route_path, method)
+        elif method in UNSAFE_METHODS:
+            assert response.status_code == 403, (route_path, method)
+            assert response["Content-Type"] == "application/json", (route_path, method)
+            assert response.json() == CSRF_FAILED, (route_path, method)
+            assert "Allow" not in response, (route_path, method)
+
+
+@pytest.mark.django_db
+def test_post_without_csrf_on_healthz_answers_405_with_allow_and_security_headers(caplog):
+    csrf_client = Client(enforce_csrf_checks=True)
+    with caplog.at_level(logging.WARNING, logger="django.request"):
+        response = csrf_client.post("/api/healthz")
+
+    assert response.status_code == 405
+    assert response["Content-Type"] == "application/json"
+    assert response.json() == NOT_ALLOWED
+    assert response["Allow"] == "GET"
+    assert response.headers["X-Frame-Options"] == "DENY"
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert "default-src 'self'" in response.headers["Content-Security-Policy"]
+    assert "csrftoken" not in response.cookies
+    method_logs = [r for r in caplog.records if "Method Not Allowed" in r.getMessage()]
+    assert len(method_logs) == 1
+
+
+@pytest.mark.django_db
+def test_post_without_csrf_on_me_answers_405_with_allow_get(reader):
+    anonymous = Client(enforce_csrf_checks=True)
+    anon_response = anonymous.post("/api/v1/me")
+    assert anon_response.status_code == 405
+    assert anon_response["Content-Type"] == "application/json"
+    assert anon_response.json() == NOT_ALLOWED
+    assert anon_response["Allow"] == "GET"
+    assert "csrftoken" not in anon_response.cookies
+
+    signed_in = Client(enforce_csrf_checks=True)
+    signed_in.force_login(reader)
+    auth_response = signed_in.post("/api/v1/me")
+    assert auth_response.status_code == 405
+    assert auth_response["Content-Type"] == "application/json"
+    assert auth_response.json() == NOT_ALLOWED
+    assert auth_response["Allow"] == "GET"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("method", ["put", "patch", "delete"])
+def test_unaccepted_unsafe_methods_without_csrf_on_action_endpoint_answer_405(
+    reader, customer, method
+):
+    csrf_client = Client(enforce_csrf_checks=True)
+    csrf_client.force_login(reader)
+    response = getattr(csrf_client, method)(
+        "/api/v1/call",
+        data=json.dumps({"action": "list_items"}),
+        content_type="application/json",
+        headers={"X-Customer-Id": str(customer.id)},
+    )
+    assert response.status_code == 405
+    assert response["Content-Type"] == "application/json"
+    assert response.json() == NOT_ALLOWED
+    assert response["Allow"] == "POST"
+
+
+@pytest.mark.django_db
+def test_undeclared_view_still_enforces_csrf():
+    raw_urlconf = types.ModuleType("tests._raw_urlconf")
+    raw_urlconf.urlpatterns = [path("api/raw", lambda request: HttpResponse("ok"))]
+    clear_url_caches()
+    try:
+        with override_settings(ROOT_URLCONF=raw_urlconf):
+            csrf_client = Client(enforce_csrf_checks=True)
+            response = csrf_client.post("/api/raw")
+    finally:
+        clear_url_caches()
+
+    assert response.status_code == 403
+    assert response.json() == CSRF_FAILED
+    assert "Allow" not in response

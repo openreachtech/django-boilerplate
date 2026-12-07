@@ -1,0 +1,33 @@
+version: "0.1.0"
+services:
+  - key: web
+    displayName: Web
+    repository: example/app-web
+    startCommand: node server.js
+    routingCategoryName: main
+    pathPrefix: null
+  - key: api
+    displayName: API
+    repository: example/app-api
+    startCommand: gunicorn -c config/gunicorn.py config.wsgi:application
+    routingCategoryName: path
+    pathPrefix: /api
+datastoreCategoryNames:
+  - postgres
+configKeys:
+  - ALLOWED_HOSTS
+  - CSRF_TRUSTED_ORIGINS
+  - DATABASE_POOL_MAX
+secretKeys:
+  - DJANGO_SECRET_KEY
+projectJobs: []
+projectSchedules: []
+deploymentChecks:
+  - serviceKey: web
+    method: GET
+    path: /healthz
+    expectedStatus: 200
+  - serviceKey: api
+    method: GET
+    path: /api/healthz
+    expectedStatus: 200

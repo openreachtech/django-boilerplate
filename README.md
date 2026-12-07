@@ -1,2 +1,63 @@
 # django-boilerplate
-Django backend template for Hora Kit (action-call@1)
+
+Django 5.2 backend template implementing `action-call@1` over PostgreSQL 16 with Django database sessions and CSRF protection.
+
+## Prerequisites
+
+- Python 3.12 (`.python-version`)
+- [uv](https://docs.astral.sh/uv/)
+- Docker (for local PostgreSQL)
+
+## Local development
+
+```bash
+docker compose up -d --wait
+uv sync --frozen
+uv run python manage.py migrate
+uv run python manage.py runserver 127.0.0.1:8000
+```
+
+Stop local PostgreSQL when finished:
+
+```bash
+docker compose down
+```
+
+## Commands
+
+These match `.github/workflows/ci.yml`:
+
+```bash
+uv run ruff check .
+uv run ruff format --check .
+uv run pytest
+```
+
+Run migrations explicitly (never at server start-up):
+
+```bash
+uv run python manage.py migrate
+```
+
+## Routes
+
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| GET | `/api/healthz` | Public | Constant health check returning `{"ok": true}` |
+| GET | `/api/v1/me` | Session | Returns current user and customer memberships; sets `csrftoken` even on 401 |
+| POST | `/api/v1/login` | Public + CSRF | Starts a DB session and rotates the CSRF token |
+| POST | `/api/v1/logout` | Session + CSRF | Ends the current DB session |
+| POST | `/api/v1/call` | Session + CSRF + `X-Customer-Id` | Action endpoint (`action-call@1`) |
+
+When `DEBUG=true`, `DEV_LOGIN=true`, and `K_SERVICE` is unset, `/api/dev/login`, `/api/dev/login/choose`, and `/api/dev/logout` are also mounted for local role switching.
+
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `config/` | Settings, test settings, URL routing, WSGI entry point, Gunicorn config |
+| `app/` | Models, authentication, action endpoint, validators, contracts, stubs, audit logging, dev login |
+| `tests/` | pytest-django test suite |
+| `Dockerfile` | Production container image listening on `$PORT` |
+| `hora-cloud.yaml` | Example multi-service Hora Cloud app definition (`web` main + `api` path `/api`) |
+| `compose.yaml` | Local PostgreSQL 16 service bound to `127.0.0.1:55433` |

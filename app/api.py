@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+import json
+import time
+from typing import Any
+
+from django.contrib.auth import authenticate as authenticate_credentials
+from django.contrib.auth import login as start_session
+from django.contrib.auth import logout as end_session
+from django.http import HttpRequest, JsonResponse
+from django.views.decorators.csrf import ensure_csrf_cookie
+from django.views.decorators.http import require_GET, require_POST
+
+from app import audit, stubs
+from app.actions import ActionError, ActionHandler
+from app.arguments import LoginArgumentsSerializer, flatten_errors, validate_arguments
+from app.auth import Principal, authenticate, may_write, scope
+from app.contracts import HealthzResponse, LogoutResponse, MeResponse
+from app.models import Membership
+
+PUBLIC_PATHS: frozenset[str] = frozenset({"api/healthz", "api/v1/login"})
+
+READ_ONLY_ACTIONS: frozenset[str] = frozenset({"list_items"})
+
+ACTIONS: dict[str, ActionHandler] = {}
+
+STUB_ACTIONS = stubs.STUB_ACTIONS
+
+ALL_ACTIONS: frozenset[str] = frozenset(ACTIONS) | frozenset(STUB_ACTIONS)
+
+
+def csrf_failure(request: HttpRequest, reason: str = "") -> JsonResponse:
+    return JsonResponse({"detail": "CSRF verification failed."}, status=403)
+
+
+def _body(request: HttpRequest) -> tuple[dict[str, Any] | None, JsonResponse | None]:
+    try:
+        body = json.loads(request.body or b"{}")
+    except json.JSONDecodeError:
+        return None, JsonResponse({"detail": "The body is not JSON."}, status=400)
+    if not isinstance(body, dict) or not isinstance(body.get("action"), str):
+        return None, JsonResponse({"detail": "The body needs an action."}, status=400)
+    arguments = body.get("arguments")
+    if arguments is None:
+        arguments = {}
+    if not isinstance(arguments, dict):
+        return None, JsonResponse({"detail": "arguments must be an object."}, status=400)
+    return {"action": body["action"], "arguments": arguments}, None
+
+
+def _envelope(action: str, is_error: bool, result: Any) -> JsonResponse:
+    return JsonResponse(
+        {"ok": not is_error, "action": action, "isError": is_error, "result": result},
+        json_dumps_params={"ensure_ascii": False},
+    )
+
+
+def _dispatch(action: str, principal: Principal, arguments: dict) -> tuple[bool, Any]:
+    handler = STUB_ACTIONS[action] if stubs.serves(action) else ACTIONS[action]
+    try:
+        return False, handler(principal, arguments)
+    except ActionError as error:
+        return True, error.as_result()
+
+
+def _me_payload(principal: Principal) -> MeResponse:
+    memberships = (
+        Membership.objects.for_user(principal.user_id)
+        .select_related("customer")
+        .order_by("customer__name", "customer_id")
+    )
+    return {
+        "user": {
+            "id": principal.user_id,
+            "username": principal.username,
+            "email": principal.email,
+        },
+        "customers": [
+            {"id": m.customer_id, "name": m.customer.name, "can_write": m.can_write}
+            for m in memberships
+        ],
+    }
+
+
+@require_POST
+def call(request: HttpRequest) -> JsonResponse:
+    principal, err = authenticate(request)
+    if err:
+        return err
+    principal, err = scope(request, principal)
+    if err:
+        return err
+    body, err = _body(request)
+    if err:
+        return err
+    action = body["action"]
+    if action not in ACTIONS and not stubs.serves(action):
+        return JsonResponse({"detail": f"unknown action: {action}"}, status=400)
+
+    if action not in READ_ONLY_ACTIONS and not may_write(principal):
+        audit.action_refused(request, principal, action)
+        return JsonResponse({"detail": "This operation needs write permission."}, status=403)
+
+    arguments, invalid = validate_arguments(action, body["arguments"])
+    if invalid is not None:
+        return _envelope(action, True, invalid)
+
+    started = time.monotonic()
+    is_error, result = _dispatch(action, principal, arguments)
+
+    if action not in READ_ONLY_ACTIONS:
+        outcome = result["error"] if is_error else "ok"
+        duration_ms = int((time.monotonic() - started) * 1000)
+        audit.write_action(request, principal, action, outcome, arguments, duration_ms)
+    return _envelope(action, is_error, result)
+
+
+@require_GET
+def healthz(request: HttpRequest) -> JsonResponse:
+    response: HealthzResponse = {"ok": True}
+    return JsonResponse(response)
+
+
+@ensure_csrf_cookie
+@require_GET
+def me(request: HttpRequest) -> JsonResponse:
+    principal, err = authenticate(request)
+    if err:
+        return err
+    return JsonResponse(_me_payload(principal), json_dumps_params={"ensure_ascii": False})
+
+
+@require_POST
+def login_view(request: HttpRequest) -> JsonResponse:
+    try:
+        body = json.loads(request.body or b"{}")
+    except json.JSONDecodeError:
+        return JsonResponse({"detail": "The body is not JSON."}, status=400)
+    serializer = LoginArgumentsSerializer(data=body)
+    if not serializer.is_valid():
+        return JsonResponse(
+            {"detail": "Invalid credentials payload.", "fields": flatten_errors(serializer.errors)},
+            status=400,
+        )
+    user = authenticate_credentials(
+        request,
+        username=serializer.validated_data["username"],
+        password=serializer.validated_data["password"],
+    )
+    if user is None:
+        audit.auth_refused(request, "invalid_credentials")
+        return JsonResponse({"detail": "Invalid username or password."}, status=401)
+    start_session(request, user)
+    principal = Principal(user_id=user.pk, username=user.get_username(), email=user.email)
+    return JsonResponse(_me_payload(principal), json_dumps_params={"ensure_ascii": False})
+
+
+@require_POST
+def logout_view(request: HttpRequest) -> JsonResponse:
+    _, err = authenticate(request)
+    if err:
+        return err
+    end_session(request)
+    response: LogoutResponse = {"ok": True}
+    return JsonResponse(response)

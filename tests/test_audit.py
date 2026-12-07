@@ -1,0 +1,78 @@
+"""Audit lines are single JSON lines, drop free text, and never break a request.
+
+Protects:
+- JsonFormatter writes one JSON line with severity and message
+- write_action keeps only allow-listed target keys
+- a failure inside record is logged once and never raised
+- auth.refused and owner.refused leave one line without the session id
+"""
+
+import json
+import logging
+
+import pytest
+from django.test import RequestFactory
+
+from app import audit
+from app.auth import Principal
+
+
+def _record(**audit_fields) -> logging.LogRecord:
+    log_record = logging.LogRecord(
+        "app.audit", logging.INFO, __file__, 1, "action.write", None, None
+    )
+    log_record.audit = audit_fields
+    return log_record
+
+
+def test_the_formatter_writes_one_line_of_json_with_severity_and_message():
+    line = audit.JsonFormatter().format(_record(event="action.write", action="x"))
+    assert "\n" not in line
+    assert json.loads(line) == {
+        "severity": "INFO",
+        "message": "action.write",
+        "event": "action.write",
+        "action": "x",
+    }
+
+
+def test_the_formatter_keeps_non_ascii_text_as_is():
+    line = audit.JsonFormatter().format(_record(user="山田"))
+    assert "山田" in line
+
+
+def test_a_write_line_keeps_only_allow_listed_target_keys(audit_lines, caplog):
+    request = RequestFactory().post("/api/v1/call")
+    principal = Principal(user_id=1, username="writer", customer_id=2, can_write=True)
+    audit.write_action(request, principal, "x", "ok", {"slug": "a", "note": "free text"}, 5)
+    assert audit_lines()[0]["target"] == {"slug": "a"}
+    assert "free text" not in caplog.text
+
+
+def test_a_failure_inside_record_is_logged_once_and_not_raised(monkeypatch, caplog):
+    def broken(*args, **kwargs):
+        raise ValueError("cannot format")
+
+    monkeypatch.setattr(audit.audit_logger, "log", broken)
+    audit.record("action.write")
+    assert [r.getMessage() for r in caplog.records] == ["an audit line could not be written"]
+
+
+@pytest.mark.django_db
+def test_a_call_without_login_leaves_one_auth_refused_line(client, audit_lines):
+    client.post("/api/v1/call")
+    lines = audit_lines()
+    assert [line["event"] for line in lines] == ["auth.refused"]
+    assert lines[0]["user"] is None
+
+
+@pytest.mark.django_db
+def test_an_account_not_granted_leaves_one_owner_refused_line(
+    client, reader, other_customer, audit_lines, caplog
+):
+    client.force_login(reader)
+    client.post("/api/v1/call", headers={"X-Customer-Id": str(other_customer.id)})
+    lines = audit_lines()
+    assert [line["event"] for line in lines] == ["owner.refused"]
+    assert lines[0]["attempted_owner"] == str(other_customer.id)
+    assert client.cookies["sessionid"].value not in caplog.text

@@ -1,0 +1,181 @@
+"""Plain routes: healthz, me, login, logout, and deny-by-default authentication.
+
+Protects:
+- every route sits under /api/ and every route outside PUBLIC_PATHS answers 401 without login
+- /api/healthz answers a constant without login
+- /api/v1/me sets the CSRF cookie even on 401 and lists only the caller's accounts ordered by name
+- /api/v1/login and /api/v1/logout enforce CSRF, validate inputs, and manage DB sessions
+- every route answers 405 to a method it does not accept
+"""
+
+import json
+
+import pytest
+from django.test import Client
+from django.urls import URLPattern
+
+from app.api import PUBLIC_PATHS
+from app.contracts import MeResponse
+from app.models import Customer, Membership
+from config.urls import urlpatterns
+from tests.helpers import assert_shape
+
+PROTECTED_ROUTES = sorted(
+    f"/{pattern.pattern}"
+    for pattern in urlpatterns
+    if isinstance(pattern, URLPattern) and str(pattern.pattern) not in PUBLIC_PATHS
+)
+
+
+def test_every_route_sits_under_api_prefix():
+    for pattern in urlpatterns:
+        assert str(pattern.pattern).startswith("api/")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("path", PROTECTED_ROUTES)
+def test_every_route_outside_the_public_list_answers_401_without_login(client, path):
+    statuses = {client.get(path).status_code, client.post(path).status_code}
+    assert 401 in statuses
+
+
+@pytest.mark.django_db
+def test_the_health_check_answers_a_constant_without_login(client):
+    response = client.get("/api/healthz")
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+
+
+@pytest.mark.django_db
+def test_the_health_check_refuses_other_methods(client):
+    assert client.post("/api/healthz").status_code == 405
+
+
+@pytest.mark.django_db
+def test_me_returns_401_without_login_and_still_sets_csrf_cookie(client):
+    response = client.get("/api/v1/me")
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Sign in to continue."}
+    assert "csrftoken" in response.cookies
+    assert response.cookies["csrftoken"].value
+
+
+@pytest.mark.django_db
+def test_me_refuses_other_methods(client, reader):
+    client.force_login(reader)
+    assert client.post("/api/v1/me").status_code == 405
+
+
+@pytest.mark.django_db
+def test_me_lists_caller_and_accounts_ordered_by_name(client, writer, customer, other_customer):
+    zeta = Customer.objects.create(name="Zeta Corp")
+    alpha = Customer.objects.create(name="Alpha Corp")
+    Membership.objects.create(user=writer, customer=zeta, can_write=False)
+    Membership.objects.create(user=writer, customer=alpha, can_write=False)
+    client.force_login(writer)
+
+    response = client.get("/api/v1/me")
+    assert response.status_code == 200
+    body = response.json()
+    assert_shape(body, MeResponse)
+    assert body == {
+        "user": {"id": writer.id, "username": "writer", "email": "writer@example.com"},
+        "customers": [
+            {"id": customer.id, "name": "Acme Corp", "can_write": True},
+            {"id": alpha.id, "name": "Alpha Corp", "can_write": False},
+            {"id": zeta.id, "name": "Zeta Corp", "can_write": False},
+        ],
+    }
+
+
+@pytest.mark.django_db
+def test_me_needs_no_account_header(client, reader):
+    client.force_login(reader)
+    assert client.get("/api/v1/me").status_code == 200
+
+
+@pytest.mark.django_db
+def test_me_carries_no_secret_column(client, reader):
+    client.force_login(reader)
+    assert "password" not in client.get("/api/v1/me").content.decode("utf-8")
+
+
+@pytest.mark.django_db
+def test_login_refuses_request_without_csrf_token(reader):
+    csrf_client = Client(enforce_csrf_checks=True)
+    response = csrf_client.post(
+        "/api/v1/login",
+        data=json.dumps({"username": "reader", "password": "reader-test-password"}),
+        content_type="application/json",
+    )
+    assert response.status_code == 403
+    assert response.json() == {"detail": "CSRF verification failed."}
+
+
+@pytest.mark.django_db
+def test_login_refuses_bad_json_and_invalid_fields(client):
+    bad_json = client.post("/api/v1/login", data="not json", content_type="application/json")
+    assert bad_json.status_code == 400
+    assert bad_json.json() == {"detail": "The body is not JSON."}
+
+    missing = client.post(
+        "/api/v1/login", data=json.dumps({"username": "reader"}), content_type="application/json"
+    )
+    assert missing.status_code == 400
+    assert "fields" in missing.json()
+    assert "password" in missing.json()["fields"]
+
+
+@pytest.mark.django_db
+def test_login_refuses_invalid_credentials_and_audits_without_logging_password(
+    client, reader, audit_lines, caplog
+):
+    secret = "wrong-secret-password-999"  # noqa: S105
+    response = client.post(
+        "/api/v1/login",
+        data=json.dumps({"username": "reader", "password": secret}),
+        content_type="application/json",
+    )
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Invalid username or password."}
+    assert [line["reason"] for line in audit_lines()] == ["invalid_credentials"]
+    assert secret not in caplog.text
+
+
+@pytest.mark.django_db
+def test_login_and_logout_round_trip_with_csrf(reader, customer):
+    csrf_client = Client(enforce_csrf_checks=True)
+    csrf_client.get("/api/v1/me")
+    token = csrf_client.cookies["csrftoken"].value
+
+    login_response = csrf_client.post(
+        "/api/v1/login",
+        data=json.dumps({"username": "reader", "password": "reader-test-password"}),
+        content_type="application/json",
+        headers={"X-CSRFToken": token},
+    )
+    assert login_response.status_code == 200
+    assert login_response.json() == {
+        "user": {"id": reader.id, "username": "reader", "email": "reader@example.com"},
+        "customers": [{"id": customer.id, "name": "Acme Corp", "can_write": False}],
+    }
+    assert csrf_client.get("/api/v1/me").status_code == 200
+
+    rotated_token = csrf_client.cookies["csrftoken"].value
+    logout_no_csrf = csrf_client.post("/api/v1/logout")
+    assert logout_no_csrf.status_code == 403
+
+    logout_response = csrf_client.post(
+        "/api/v1/logout",
+        headers={"X-CSRFToken": rotated_token},
+    )
+    assert logout_response.status_code == 200
+    assert logout_response.json() == {"ok": True}
+    assert csrf_client.get("/api/v1/me").status_code == 401
+
+
+@pytest.mark.django_db
+def test_login_and_logout_refuse_get(client, reader):
+    assert client.get("/api/v1/login").status_code == 405
+    client.force_login(reader)
+    assert client.get("/api/v1/logout").status_code == 405

@@ -1,0 +1,139 @@
+"""A misconfigured process stops at start-up, before the first request.
+
+Protects:
+- DEBUG and DEV_LOGIN are refused when deployed
+- DEV_LOGIN and SERVED_STUB_ACTIONS require DEBUG on a local machine
+- a wildcard in ALLOWED_HOSTS and a negative DATABASE_POOL_MAX are refused
+- an empty DJANGO_SECRET_KEY fails when config.settings is imported with DEBUG off
+- .env is read locally and never when K_SERVICE is set
+"""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from django.apps import apps
+from django.core.exceptions import ImproperlyConfigured
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _ready():
+    apps.get_app_config("app").ready()
+
+
+def _dotenv_was_read(k_service: str) -> str:
+    code = (
+        "import environ, unittest.mock as m;"
+        "p = m.patch.object(environ.Env, 'read_env'); r = p.start();"
+        "import config.settings;"
+        "print(r.called)"
+    )
+    env = {
+        **os.environ,
+        "K_SERVICE": k_service,
+        "DEBUG": "false",
+        "DJANGO_SECRET_KEY": "test-key-" + "0123456789abcdef" * 4,
+    }
+    out = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, check=True
+    )
+    return out.stdout.strip().splitlines()[-1]
+
+
+def test_the_test_settings_start_cleanly():
+    _ready()
+
+
+def test_debug_is_refused_when_deployed(settings):
+    settings.DEPLOYED = True
+    settings.DEBUG = True
+    settings.DEV_LOGIN = False
+    with pytest.raises(ImproperlyConfigured, match="DEBUG"):
+        _ready()
+
+
+def test_dev_login_is_refused_when_deployed(settings):
+    settings.DEPLOYED = True
+    settings.DEBUG = False
+    settings.DEV_LOGIN = True
+    with pytest.raises(ImproperlyConfigured, match="DEV_LOGIN"):
+        _ready()
+
+
+def test_dev_login_is_refused_without_debug(settings):
+    settings.DEPLOYED = False
+    settings.DEBUG = False
+    settings.DEV_LOGIN = True
+    with pytest.raises(ImproperlyConfigured, match="DEV_LOGIN"):
+        _ready()
+
+
+def test_dev_login_starts_locally_with_debug(settings):
+    settings.DEPLOYED = False
+    settings.DEBUG = True
+    settings.DEV_LOGIN = True
+    _ready()
+
+
+def test_allowed_hosts_refuses_a_wildcard(settings):
+    settings.ALLOWED_HOSTS = ["*"]
+    with pytest.raises(ImproperlyConfigured, match="ALLOWED_HOSTS"):
+        _ready()
+
+
+def test_a_served_stub_is_refused_without_debug(settings):
+    settings.DEBUG = False
+    settings.SERVED_STUB_ACTIONS = ["list_items"]
+    with pytest.raises(ImproperlyConfigured, match="SERVED_STUB_ACTIONS"):
+        _ready()
+
+
+def test_a_served_stub_is_refused_when_deployed(settings):
+    settings.DEPLOYED = True
+    settings.DEBUG = False
+    settings.SERVED_STUB_ACTIONS = ["list_items"]
+    with pytest.raises(ImproperlyConfigured, match="SERVED_STUB_ACTIONS"):
+        _ready()
+
+
+def test_a_served_stub_starts_locally_with_debug(settings):
+    settings.DEPLOYED = False
+    settings.DEBUG = True
+    settings.SERVED_STUB_ACTIONS = ["list_items"]
+    _ready()
+
+
+def test_negative_database_pool_max_is_refused(settings):
+    settings.DATABASE_POOL_MAX = -1
+    with pytest.raises(ImproperlyConfigured, match="DATABASE_POOL_MAX"):
+        _ready()
+
+
+def test_an_empty_secret_key_is_refused_at_settings_import_without_debug():
+    env = {
+        **os.environ,
+        "DEBUG": "false",
+        "DJANGO_SECRET_KEY": "",
+        "K_SERVICE": "api-svc",
+    }
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", "import config.settings"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "DJANGO_SECRET_KEY" in result.stderr
+
+
+def test_dotenv_is_read_on_a_local_machine():
+    assert _dotenv_was_read("") == "True"
+
+
+def test_dotenv_is_not_read_when_deployed():
+    assert _dotenv_was_read("api-svc") == "False"

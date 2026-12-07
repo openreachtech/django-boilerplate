@@ -9,6 +9,7 @@ Protects:
 
 import json
 import logging
+import sys
 
 import pytest
 from django.test import RequestFactory
@@ -39,6 +40,26 @@ def test_the_formatter_writes_one_line_of_json_with_severity_and_message():
 def test_the_formatter_keeps_non_ascii_text_as_is():
     line = audit.JsonFormatter().format(_record(user="山田"))
     assert "山田" in line
+
+
+def test_the_formatter_includes_exception_traceback_in_single_line_json():
+    try:
+        raise RuntimeError("boom")
+    except RuntimeError:
+        log_record = logging.LogRecord(
+            "django.request",
+            logging.ERROR,
+            __file__,
+            1,
+            "Internal Server Error",
+            None,
+            exc_info=sys.exc_info(),
+        )
+    line = audit.JsonFormatter().format(log_record)
+    assert "\n" not in line
+    parsed = json.loads(line)
+    assert parsed["severity"] == "ERROR"
+    assert "RuntimeError: boom" in parsed["exception"]
 
 
 def test_a_write_line_keeps_only_allow_listed_target_keys(audit_lines, caplog):

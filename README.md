@@ -11,6 +11,7 @@ Django 5.2 backend template implementing `action-call@1` over PostgreSQL 16 with
 ## Local development
 
 ```bash
+cp .env.example .env
 docker compose up -d --wait
 uv sync --frozen
 uv run python manage.py migrate

@@ -3,7 +3,7 @@ services:
   - key: web
     displayName: Web
     repository: example/app-web
-    startCommand: node server.js
+    startCommand: node server.mjs
     routingCategoryName: main
     pathPrefix: null
   - key: api

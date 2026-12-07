@@ -78,7 +78,15 @@ def test_an_unknown_action_is_refused_with_400(call_as_reader):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("payload", ["not json", b"\x80\x81"])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "not json",
+        b"\x80\x81",
+        json.dumps({"action": "list_items"}).encode("utf-16"),
+        json.dumps({"action": "list_items"}).encode("utf-32"),
+    ],
+)
 def test_a_body_that_is_not_json_is_refused_with_400(client, reader, customer, payload):
     client.force_login(reader)
     response = client.post(

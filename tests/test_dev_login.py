@@ -155,14 +155,85 @@ def test_real_login_and_logout_clear_dev_cookie(enable_dev_login, client, reader
     assert client.get("/api/v1/me").status_code == 401
 
 
-def test_dev_login_choose_refuses_invalid_utf8_json_body(enable_dev_login, client):
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"\x80\x81",
+        json.dumps({"username": "reader"}).encode("utf-16"),
+        json.dumps({"username": "reader"}).encode("utf-32"),
+    ],
+)
+def test_dev_login_choose_refuses_invalid_utf8_json_body(enable_dev_login, client, payload):
     response = client.post(
         "/api/dev/login/choose",
-        data=b"\x80\x81",
+        data=payload,
         content_type="application/json",
     )
     assert response.status_code == 400
     assert response.json() == {"detail": "The body is not JSON."}
+
+
+def test_real_session_wins_over_dev_login_as_and_logout_suppresses_default(
+    enable_dev_login, client, reader, writer, settings
+):
+    settings.DEV_LOGIN_AS = reader.username
+    assert client.get("/api/v1/me").json()["user"]["username"] == "reader"
+
+    login_response = client.post(
+        "/api/v1/login",
+        data=json.dumps({"username": "writer", "password": "writer-test-password"}),
+        content_type="application/json",
+    )
+    assert login_response.status_code == 200
+    assert client.get("/api/v1/me").json()["user"]["username"] == "writer"
+
+    logout_response = client.post("/api/v1/logout")
+    assert logout_response.status_code == 200
+    assert client.get("/api/v1/me").status_code == 401
+
+    choose_response = client.post(
+        "/api/dev/login/choose",
+        data=json.dumps({"username": "writer"}),
+        content_type="application/json",
+    )
+    assert choose_response.status_code == 200
+    assert client.get("/api/v1/me").json()["user"]["username"] == "writer"
+
+
+def test_dev_logout_suppresses_dev_login_as_until_next_choose(
+    enable_dev_login, client, reader, settings
+):
+    settings.DEV_LOGIN_AS = reader.username
+    assert client.get("/api/v1/me").status_code == 200
+
+    assert client.post("/api/dev/logout").status_code == 200
+    assert client.get("/api/v1/me").status_code == 401
+
+    assert (
+        client.post(
+            "/api/dev/login/choose",
+            data=json.dumps({"username": "reader"}),
+            content_type="application/json",
+        ).status_code
+        == 200
+    )
+    assert client.get("/api/v1/me").json()["user"]["username"] == "reader"
+
+
+def test_production_logout_does_not_set_dev_marker_cookie_and_ignores_dev_login_as(
+    client, reader, settings
+):
+    settings.DEPLOYED = True
+    settings.DEBUG = False
+    settings.DEV_LOGIN = False
+    settings.DEV_LOGIN_AS = reader.username
+
+    assert client.get("/api/v1/me").status_code == 401
+    client.force_login(reader)
+    logout_response = client.post("/api/v1/logout")
+    assert logout_response.status_code == 200
+    assert "app_dev_logged_out" not in logout_response.cookies
+    assert client.get("/api/v1/me").status_code == 401
 
 
 def test_dev_login_as_setting_resolves_user_and_audits_warning(

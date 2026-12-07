@@ -16,6 +16,7 @@ CUSTOMER_ID_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
 MAX_CUSTOMER_ID = 9_223_372_036_854_775_807
 DEV_AS_COOKIE = "app_dev_as"
 DEV_AS_SALT = "app-dev-login"
+DEV_LOGGED_OUT_COOKIE = "app_dev_logged_out"
 
 
 @dataclass(frozen=True)
@@ -36,41 +37,37 @@ def dev_login_allowed() -> bool:
     return bool(settings.DEBUG and settings.DEV_LOGIN and not settings.DEPLOYED)
 
 
-def _authenticate_dev(
-    request: HttpRequest,
-) -> tuple[Principal | None, JsonResponse | None, bool]:
-    if request.COOKIES.get(DEV_AS_COOKIE):
+def _resolve_dev_user(
+    request: HttpRequest, username: str
+) -> tuple[Principal | None, JsonResponse | None]:
+    user = get_user_model().objects.filter(username=username, is_active=True).first()
+    if user is None:
+        audit.auth_refused(request, "unknown_dev_user")
+        return None, JsonResponse({"detail": "Sign in to continue."}, status=401)
+    audit.record("auth.dev_login", severity="WARNING", **{"as": user.get_username()})
+    return Principal(user_id=user.pk, username=user.get_username(), email=user.email), None
+
+
+def authenticate(request: HttpRequest) -> tuple[Principal | None, JsonResponse | None]:
+    if dev_login_allowed() and request.COOKIES.get(DEV_AS_COOKIE):
         try:
             username = request.get_signed_cookie(DEV_AS_COOKIE, salt=DEV_AS_SALT)
         except BadSignature:
             audit.auth_refused(request, "invalid_dev_cookie")
-            return None, JsonResponse({"detail": "Sign in to continue."}, status=401), True
-    else:
-        username = settings.DEV_LOGIN_AS.strip()
-
-    if not username:
-        return None, None, False
-
-    user = get_user_model().objects.filter(username=username, is_active=True).first()
-    if user is None:
-        audit.auth_refused(request, "unknown_dev_user")
-        return None, JsonResponse({"detail": "Sign in to continue."}, status=401), True
-
-    audit.record("auth.dev_login", severity="WARNING", **{"as": user.get_username()})
-    return Principal(user_id=user.pk, username=user.get_username(), email=user.email), None, True
-
-
-def authenticate(request: HttpRequest) -> tuple[Principal | None, JsonResponse | None]:
-    if dev_login_allowed():
-        principal, err, handled = _authenticate_dev(request)
-        if handled:
-            return principal, err
+            return None, JsonResponse({"detail": "Sign in to continue."}, status=401)
+        return _resolve_dev_user(request, username)
 
     user = request.user
-    if not user.is_authenticated:
-        audit.auth_refused(request, "no_session")
-        return None, JsonResponse({"detail": "Sign in to continue."}, status=401)
-    return Principal(user_id=user.pk, username=user.get_username(), email=user.email), None
+    if user.is_authenticated:
+        return Principal(user_id=user.pk, username=user.get_username(), email=user.email), None
+
+    if dev_login_allowed() and not request.COOKIES.get(DEV_LOGGED_OUT_COOKIE):
+        default_username = settings.DEV_LOGIN_AS.strip()
+        if default_username:
+            return _resolve_dev_user(request, default_username)
+
+    audit.auth_refused(request, "no_session")
+    return None, JsonResponse({"detail": "Sign in to continue."}, status=401)
 
 
 def scope(

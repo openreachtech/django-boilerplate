@@ -20,7 +20,7 @@ from app.models import Customer, Membership
 from config.urls import urlpatterns
 from tests.helpers import assert_shape
 
-HTTP_METHODS = ("get", "post", "put", "patch", "delete")
+HTTP_METHODS = ("get", "post", "put", "patch", "delete", "head", "options", "trace")
 
 
 def _iter_routes(patterns, prefix: str = "") -> list[str]:
@@ -131,7 +131,9 @@ def test_login_refuses_request_without_csrf_token(reader):
 
 @pytest.mark.django_db
 def test_login_refuses_bad_json_and_invalid_fields(client):
-    for payload in ("not json", b"\x80\x81"):
+    utf16_body = json.dumps({"username": "reader", "password": "x"}).encode("utf-16")
+    utf32_body = json.dumps({"username": "reader", "password": "x"}).encode("utf-32")
+    for payload in ("not json", b"\x80\x81", utf16_body, utf32_body):
         bad_json = client.post("/api/v1/login", data=payload, content_type="application/json")
         assert bad_json.status_code == 400
         assert bad_json.json() == {"detail": "The body is not JSON."}

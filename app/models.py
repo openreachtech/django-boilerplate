@@ -101,6 +101,9 @@ class Item(models.Model):
             models.UniqueConstraint(fields=["customer", "code"], name="item_customer_code_uniq"),
             models.CheckConstraint(condition=models.Q(code__regex=r"\S"), name="item_code_present"),
             models.CheckConstraint(condition=models.Q(name__regex=r"\S"), name="item_name_present"),
+            models.CheckConstraint(
+                condition=models.Q(status__in=ItemStatus.values), name="item_status_valid"
+            ),
         ]
 
     def __str__(self) -> str:

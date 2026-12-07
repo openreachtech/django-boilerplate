@@ -65,3 +65,8 @@ def test_a_customer_holding_items_cannot_be_deleted(customer):
     Item.objects.create(customer=customer, code="ITEM-1", name="Held")
     with pytest.raises(ProtectedError):
         customer.delete()
+
+
+def test_an_item_status_outside_the_constants_is_refused_by_the_database(customer):
+    with pytest.raises(IntegrityError), transaction.atomic():
+        Item.objects.create(customer=customer, code="ITEM-BAD", name="Bad", status="bogus")

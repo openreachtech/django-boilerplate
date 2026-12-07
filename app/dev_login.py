@@ -7,7 +7,7 @@ from django.http import HttpRequest, JsonResponse
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
-from app.auth import DEV_AS_COOKIE, DEV_AS_SALT, dev_login_allowed
+from app.auth import DEV_AS_COOKIE, DEV_AS_SALT, DEV_LOGGED_OUT_COOKIE, dev_login_allowed
 
 
 @ensure_csrf_cookie
@@ -46,8 +46,8 @@ def choose(request: HttpRequest) -> JsonResponse:
         return JsonResponse({"detail": "Not found."}, status=404)
     if request.content_type == "application/json":
         try:
-            body = json.loads(request.body or b"{}")
-        except (json.JSONDecodeError, UnicodeDecodeError):
+            body = json.loads((request.body or b"{}").decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
             return JsonResponse({"detail": "The body is not JSON."}, status=400)
         if not isinstance(body, dict):
             return JsonResponse({"detail": "Send an object."}, status=400)
@@ -70,6 +70,7 @@ def choose(request: HttpRequest) -> JsonResponse:
         httponly=True,
         samesite="Lax",
     )
+    response.delete_cookie(DEV_LOGGED_OUT_COOKIE)
     return response
 
 
@@ -79,4 +80,5 @@ def logout(request: HttpRequest) -> JsonResponse:
         return JsonResponse({"detail": "Not found."}, status=404)
     response = JsonResponse({"ok": True})
     response.delete_cookie(DEV_AS_COOKIE)
+    response.set_cookie(DEV_LOGGED_OUT_COOKIE, "1", httponly=True, samesite="Lax")
     return response

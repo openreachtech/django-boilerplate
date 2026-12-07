@@ -14,7 +14,15 @@ from django.views.decorators.http import require_GET, require_POST
 from app import audit, stubs
 from app.actions import ActionError, ActionHandler, items
 from app.arguments import LoginArgumentsSerializer, flatten_errors, validate_arguments
-from app.auth import DEV_AS_COOKIE, Principal, authenticate, may_write, scope
+from app.auth import (
+    DEV_AS_COOKIE,
+    DEV_LOGGED_OUT_COOKIE,
+    Principal,
+    authenticate,
+    dev_login_allowed,
+    may_write,
+    scope,
+)
 from app.contracts import HealthzResponse, LogoutResponse, MeResponse
 from app.models import Membership
 
@@ -35,11 +43,18 @@ def csrf_failure(request: HttpRequest, reason: str = "") -> JsonResponse:
     return JsonResponse({"detail": "CSRF verification failed."}, status=403)
 
 
-def _body(request: HttpRequest) -> tuple[dict[str, Any] | None, JsonResponse | None]:
+def _load_json_body(request: HttpRequest) -> tuple[Any, JsonResponse | None]:
     try:
-        body = json.loads(request.body or b"{}")
-    except (json.JSONDecodeError, UnicodeDecodeError):
+        text = (request.body or b"{}").decode("utf-8")
+        return json.loads(text), None
+    except (UnicodeDecodeError, json.JSONDecodeError):
         return None, JsonResponse({"detail": "The body is not JSON."}, status=400)
+
+
+def _body(request: HttpRequest) -> tuple[dict[str, Any] | None, JsonResponse | None]:
+    body, err = _load_json_body(request)
+    if err:
+        return None, err
     if not isinstance(body, dict) or not isinstance(body.get("action"), str):
         return None, JsonResponse({"detail": "The body needs an action."}, status=400)
     arguments = body.get("arguments")
@@ -134,10 +149,9 @@ def me(request: HttpRequest) -> JsonResponse:
 
 @require_POST
 def login_view(request: HttpRequest) -> JsonResponse:
-    try:
-        body = json.loads(request.body or b"{}")
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return JsonResponse({"detail": "The body is not JSON."}, status=400)
+    body, err = _load_json_body(request)
+    if err:
+        return err
     serializer = LoginArgumentsSerializer(data=body)
     if not serializer.is_valid():
         return JsonResponse(
@@ -155,7 +169,9 @@ def login_view(request: HttpRequest) -> JsonResponse:
     start_session(request, user)
     principal = Principal(user_id=user.pk, username=user.get_username(), email=user.email)
     response = JsonResponse(_me_payload(principal), json_dumps_params={"ensure_ascii": False})
-    response.delete_cookie(DEV_AS_COOKIE)
+    if dev_login_allowed():
+        response.delete_cookie(DEV_AS_COOKIE)
+        response.delete_cookie(DEV_LOGGED_OUT_COOKIE)
     return response
 
 
@@ -167,5 +183,7 @@ def logout_view(request: HttpRequest) -> JsonResponse:
     end_session(request)
     payload: LogoutResponse = {"ok": True}
     response = JsonResponse(payload)
-    response.delete_cookie(DEV_AS_COOKIE)
+    if dev_login_allowed():
+        response.delete_cookie(DEV_AS_COOKIE)
+        response.set_cookie(DEV_LOGGED_OUT_COOKIE, "1", httponly=True, samesite="Lax")
     return response

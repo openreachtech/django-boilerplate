@@ -4,6 +4,8 @@ Protects:
 - DEBUG and DEV_LOGIN are refused when deployed
 - DEV_LOGIN and SERVED_STUB_ACTIONS require DEBUG on a local machine
 - a wildcard in ALLOWED_HOSTS and a negative DATABASE_POOL_MAX are refused
+- a sign-in limit or window below one is refused
+- a negative SIGN_IN_TRUSTED_PROXY_HOPS is refused, and a deployment trusts one hop by default
 - an empty DJANGO_SECRET_KEY fails when config.settings is imported with DEBUG off
 - .env is read locally and never when K_SERVICE is set
 """
@@ -113,6 +115,26 @@ def test_negative_database_pool_max_is_refused(settings):
         _ready()
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "SIGN_IN_FAILURES_PER_USERNAME",
+        "SIGN_IN_FAILURES_PER_ADDRESS",
+        "SIGN_IN_FAILURE_WINDOW_SECONDS",
+    ],
+)
+def test_a_sign_in_limit_below_one_is_refused(settings, name):
+    setattr(settings, name, 0)
+    with pytest.raises(ImproperlyConfigured, match=name):
+        _ready()
+
+
+def test_a_negative_trusted_proxy_hop_count_is_refused(settings):
+    settings.SIGN_IN_TRUSTED_PROXY_HOPS = -1
+    with pytest.raises(ImproperlyConfigured, match="SIGN_IN_TRUSTED_PROXY_HOPS"):
+        _ready()
+
+
 def test_an_empty_secret_key_is_refused_at_settings_import_without_debug():
     env = {
         **os.environ,
@@ -173,3 +195,26 @@ def test_dev_csrf_trusted_origins_default_to_nextjs_ports_when_debug_and_unset()
 def test_production_csrf_trusted_origins_stays_empty_when_unset():
     assert _csrf_trusted_origins("false", None) == []
     assert _csrf_trusted_origins("false", "https://app.example.com") == ["https://app.example.com"]
+
+
+def _trusted_proxy_hops(env_value: str | None) -> int:
+    code = "import config.settings as s; print(s.SIGN_IN_TRUSTED_PROXY_HOPS)"
+    env = {
+        **os.environ,
+        "K_SERVICE": "test-probe",
+        "DEBUG": "false",
+        "DJANGO_SECRET_KEY": "test-key-" + "0123456789abcdef" * 4,
+    }
+    env.pop("SIGN_IN_TRUSTED_PROXY_HOPS", None)
+    if env_value is not None:
+        env["SIGN_IN_TRUSTED_PROXY_HOPS"] = env_value
+    out = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, check=True
+    )
+    return int(out.stdout.strip().splitlines()[-1])
+
+
+def test_a_deployment_trusts_one_proxy_hop_unless_configured():
+    assert _trusted_proxy_hops(None) == 1
+    assert _trusted_proxy_hops("2") == 2
+    assert _trusted_proxy_hops("0") == 0

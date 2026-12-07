@@ -4,6 +4,7 @@ Protects:
 - /api/dev/login routes answer 404 and dev cookies are ignored unless local DEBUG with DEV_LOGIN
 - choosing a user sets a signed cookie and uses real DB memberships
 - tampered cookies and unknown users answer 401
+- dev routes answer an unaccepted method with JSON 405 and the Allow header
 - DEV_LOGIN_AS resolves the user and emits a WARNING auth.dev_login audit line
 """
 
@@ -171,6 +172,24 @@ def test_dev_login_choose_refuses_invalid_utf8_json_body(enable_dev_login, clien
     )
     assert response.status_code == 400
     assert response.json() == {"detail": "The body is not JSON."}
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "allow"),
+    [
+        ("post", "/api/dev/login", "GET"),
+        ("get", "/api/dev/login/choose", "POST"),
+        ("get", "/api/dev/logout", "POST"),
+    ],
+)
+def test_dev_routes_answer_an_unaccepted_method_with_json_and_the_allow_header(
+    enable_dev_login, client, method, path, allow
+):
+    response = getattr(client, method)(path)
+    assert response.status_code == 405
+    assert response["Content-Type"] == "application/json"
+    assert response.json() == {"detail": "This method is not allowed."}
+    assert response["Allow"] == allow
 
 
 def test_real_session_wins_over_dev_login_as_and_logout_suppresses_default(

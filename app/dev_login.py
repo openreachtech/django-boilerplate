@@ -5,13 +5,13 @@ import json
 from django.contrib.auth import get_user_model
 from django.http import HttpRequest, JsonResponse
 from django.views.decorators.csrf import ensure_csrf_cookie
-from django.views.decorators.http import require_GET, require_POST
 
 from app.auth import DEV_AS_COOKIE, DEV_AS_SALT, DEV_LOGGED_OUT_COOKIE, dev_login_allowed
+from app.methods import require_get, require_post
 
 
 @ensure_csrf_cookie
-@require_GET
+@require_get
 def page(request: HttpRequest) -> JsonResponse:
     if not dev_login_allowed():
         return JsonResponse({"detail": "Not found."}, status=404)
@@ -40,7 +40,7 @@ def page(request: HttpRequest) -> JsonResponse:
     return JsonResponse({"users": payload}, json_dumps_params={"ensure_ascii": False})
 
 
-@require_POST
+@require_post
 def choose(request: HttpRequest) -> JsonResponse:
     if not dev_login_allowed():
         return JsonResponse({"detail": "Not found."}, status=404)
@@ -74,7 +74,7 @@ def choose(request: HttpRequest) -> JsonResponse:
     return response
 
 
-@require_POST
+@require_post
 def logout(request: HttpRequest) -> JsonResponse:
     if not dev_login_allowed():
         return JsonResponse({"detail": "Not found."}, status=404)

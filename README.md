@@ -48,9 +48,15 @@ uv run python manage.py migrate
 |---|---|---|---|
 | GET | `/api/healthz` | Public | Constant health check returning `{"ok": true}` |
 | GET | `/api/v1/me` | Session | Returns current user and customer memberships; sets `csrftoken` even on 401 |
-| POST | `/api/v1/login` | Public + CSRF | Starts a DB session and rotates the CSRF token |
+| POST | `/api/v1/login` | Public + CSRF | Starts a DB session and rotates the CSRF token; answers 429 with `Retry-After` after repeated failures |
 | POST | `/api/v1/logout` | Session + CSRF | Ends the current DB session |
 | POST | `/api/v1/call` | Session + CSRF + `X-Customer-Id` | Action endpoint (`action-call@1`) |
+
+A method a route does not accept answers 405 with `{"detail": ...}` and the `Allow` header. The CSRF check runs first, so a state-changing method (POST, PUT, PATCH, DELETE) sent without a valid CSRF token answers 403 `{"detail": "CSRF verification failed."}` without `Allow` instead.
+
+Failed sign-ins are counted in the database, so every copy of the service shares the count. Within `SIGN_IN_FAILURE_WINDOW_SECONDS` (default 900), a username with `SIGN_IN_FAILURES_PER_USERNAME` failures (default 5) or a client address with `SIGN_IN_FAILURES_PER_ADDRESS` failures (default 20) is refused with 429, whether the username exists or not. A successful sign-in resets that username's count, while the address count keeps those failures. The limit is checked before the password and a failure is recorded after it, so parallel attempts may overshoot a limit by the number in flight but none is refused while an attempt remains.
+
+`SIGN_IN_TRUSTED_PROXY_HOPS` says how many proxies in front of the service append to `X-Forwarded-For` (default 1 when deployed, 0 otherwise). With 0 the client address is `REMOTE_ADDR`. With N the client address is the Nth entry from the right of `X-Forwarded-For`, so entries a caller writes on the left change nothing. When that entry is missing or is not an IP address, the request skips the address limit and the username limit still applies. Set it to the number of proxies that actually append to the header: too high lets a caller choose their address, too low counts every client behind the last proxy together.
 
 When `DEBUG=true`, `DEV_LOGIN=true`, and `K_SERVICE` is unset, `/api/dev/login`, `/api/dev/login/choose`, and `/api/dev/logout` are also mounted for local role switching.
 

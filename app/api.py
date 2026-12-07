@@ -8,10 +8,10 @@ from django.contrib.auth import authenticate as authenticate_credentials
 from django.contrib.auth import login as start_session
 from django.contrib.auth import logout as end_session
 from django.http import HttpRequest, JsonResponse
+from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
-from django.views.decorators.http import require_GET, require_POST
 
-from app import audit, stubs
+from app import audit, sign_in_limit, stubs
 from app.actions import ActionError, ActionHandler, items
 from app.arguments import LoginArgumentsSerializer, flatten_errors, validate_arguments
 from app.auth import (
@@ -24,6 +24,7 @@ from app.auth import (
     scope,
 )
 from app.contracts import HealthzResponse, LogoutResponse, MeResponse
+from app.methods import require_get, require_post
 from app.models import Membership
 
 PUBLIC_PATHS: frozenset[str] = frozenset({"api/healthz", "api/v1/login"})
@@ -99,7 +100,7 @@ def _me_payload(principal: Principal) -> MeResponse:
     }
 
 
-@require_POST
+@require_post
 def call(request: HttpRequest) -> JsonResponse:
     principal, err = authenticate(request)
     if err:
@@ -132,14 +133,14 @@ def call(request: HttpRequest) -> JsonResponse:
     return _envelope(action, is_error, result)
 
 
-@require_GET
+@require_get
 def healthz(request: HttpRequest) -> JsonResponse:
     response: HealthzResponse = {"ok": True}
     return JsonResponse(response)
 
 
 @ensure_csrf_cookie
-@require_GET
+@require_get
 def me(request: HttpRequest) -> JsonResponse:
     principal, err = authenticate(request)
     if err:
@@ -147,7 +148,7 @@ def me(request: HttpRequest) -> JsonResponse:
     return JsonResponse(_me_payload(principal), json_dumps_params={"ensure_ascii": False})
 
 
-@require_POST
+@require_post
 def login_view(request: HttpRequest) -> JsonResponse:
     body, err = _load_json_body(request)
     if err:
@@ -158,14 +159,26 @@ def login_view(request: HttpRequest) -> JsonResponse:
             {"detail": "Invalid credentials payload.", "fields": flatten_errors(serializer.errors)},
             status=400,
         )
+    username = serializer.validated_data["username"]
+    address = sign_in_limit.client_address(request)
+    retry_after = sign_in_limit.begin(username, address, timezone.now())
+    if retry_after is not None:
+        audit.auth_refused(request, "too_many_attempts", code="too_many_requests")
+        response = JsonResponse(
+            {"detail": "Too many sign-in attempts. Try again later."}, status=429
+        )
+        response["Retry-After"] = str(retry_after)
+        return response
     user = authenticate_credentials(
         request,
-        username=serializer.validated_data["username"],
+        username=username,
         password=serializer.validated_data["password"],
     )
     if user is None:
+        sign_in_limit.record_failure(username, address, timezone.now())
         audit.auth_refused(request, "invalid_credentials")
         return JsonResponse({"detail": "Invalid username or password."}, status=401)
+    sign_in_limit.clear(username)
     start_session(request, user)
     principal = Principal(user_id=user.pk, username=user.get_username(), email=user.email)
     response = JsonResponse(_me_payload(principal), json_dumps_params={"ensure_ascii": False})
@@ -175,7 +188,7 @@ def login_view(request: HttpRequest) -> JsonResponse:
     return response
 
 
-@require_POST
+@require_post
 def logout_view(request: HttpRequest) -> JsonResponse:
     _, err = authenticate(request)
     if err:

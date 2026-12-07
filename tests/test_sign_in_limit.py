@@ -6,7 +6,11 @@ Protects:
 - a refused attempt starts no session, records no attempt and leaves one auth.refused line
 - the 21st attempt from one client address within 15 minutes answers 429; other addresses go on
 - failures 15 minutes old no longer count and are deleted by the next attempt
-- a successful sign-in clears its username's failures and no other username's
+- a successful sign-in resets its username's count and no other username's, while the address
+  count keeps those failures
+- checking the limit records nothing, so an attempt in flight or a dead worker uses up no attempt
+- a failure is recorded after its password check, so a concurrent success cannot erase it
+- two parallel attempts at the last remaining one are both let through
 - a failed sign-in records one attempt; an invalid payload records none
 - the limits and the window come from settings
 - behind SIGN_IN_TRUSTED_PROXY_HOPS proxies the address is that entry from the right of
@@ -15,14 +19,17 @@ Protects:
 """
 
 import json
+import threading
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from django.contrib.auth import get_user_model
 from django.contrib.sessions.models import Session
-from django.test import RequestFactory
+from django.db import connection
+from django.test import Client, RequestFactory
 from django.utils import timezone
 
-from app import sign_in_limit
+from app import api, sign_in_limit
 from app.models import SignInAttempt
 
 pytestmark = pytest.mark.django_db
@@ -129,12 +136,94 @@ def test_expired_attempts_are_deleted_by_the_next_attempt(client, reader):
     ]
 
 
-def test_a_successful_sign_in_clears_its_username_failures_only(client, reader):
+def test_a_successful_sign_in_resets_its_username_count_only(client, reader, settings):
     _seed(60, 60, 60, 60)
     _seed(60, 60, username="writer")
 
     assert _login(client, "reader", "reader-test-password").status_code == 200
-    assert _attempts() == [("writer", "127.0.0.1", NOW - timedelta(seconds=60))] * 2
+    assert sorted(SignInAttempt.objects.values_list("username", "cleared")) == [
+        ("reader", True),
+        ("reader", True),
+        ("reader", True),
+        ("reader", True),
+        ("writer", False),
+        ("writer", False),
+    ]
+
+    settings.SIGN_IN_FAILURES_PER_USERNAME = 2
+    assert _login(client, "reader", "wrong").status_code == 401
+    assert _login(client, "reader", "reader-test-password").status_code == 200
+
+
+def test_a_successful_sign_in_keeps_its_failures_in_the_address_count(
+    client, reader, writer, settings
+):
+    settings.SIGN_IN_FAILURES_PER_ADDRESS = 2
+    assert _login(client, "reader", "wrong", REMOTE_ADDR="192.0.2.1").status_code == 401
+    assert _login(client, "reader", "wrong", REMOTE_ADDR="192.0.2.1").status_code == 401
+    ok = _login(client, "reader", "reader-test-password", REMOTE_ADDR="198.51.100.2")
+    assert ok.status_code == 200
+
+    response = _login(client, "writer", "writer-test-password", REMOTE_ADDR="192.0.2.1")
+
+    assert response.status_code == 429
+    assert response.json() == TOO_MANY
+
+
+def test_checking_the_limit_records_nothing(reader):
+    _seed(60)
+    before = _attempts()
+    assert sign_in_limit.begin("reader", "127.0.0.1", NOW) is None
+    assert _attempts() == before
+
+
+def test_an_attempt_in_flight_does_not_use_up_the_last_remaining_attempt(client, reader):
+    _seed(60, 60, 60, 60)
+    assert sign_in_limit.begin("reader", "127.0.0.1", NOW) is None
+    assert _login(client, "reader", "reader-test-password").status_code == 200
+
+
+def test_a_failure_recorded_after_a_concurrent_success_still_counts(client, reader):
+    assert sign_in_limit.begin("reader", "127.0.0.1", NOW) is None
+    assert _login(client, "reader", "reader-test-password").status_code == 200
+
+    sign_in_limit.record_failure("reader", "127.0.0.1", NOW)
+
+    assert list(SignInAttempt.objects.values_list("username", "address", "cleared")) == [
+        ("reader", "127.0.0.1", False)
+    ]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_two_parallel_attempts_at_the_last_remaining_one_are_both_let_through(monkeypatch):
+    get_user_model().objects.create_user(username="racer", password="racer-test-password")  # noqa: S106
+    _seed(60, 60, 60, 60, username="racer")
+    both_checked = threading.Barrier(2, timeout=5)
+    real_authenticate = api.authenticate_credentials
+
+    def authenticate_once_both_are_checked(request, **credentials):
+        try:
+            both_checked.wait()
+        except threading.BrokenBarrierError:
+            pass
+        return real_authenticate(request, **credentials)
+
+    monkeypatch.setattr(api, "authenticate_credentials", authenticate_once_both_are_checked)
+    statuses = []
+
+    def attempt():
+        try:
+            statuses.append(_login(Client(), "racer", "racer-test-password").status_code)
+        finally:
+            connection.close()
+
+    threads = [threading.Thread(target=attempt) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert statuses == [200, 200]
 
 
 def test_another_username_signs_in_while_one_is_limited(client, reader, writer):

@@ -66,4 +66,4 @@ def test_worker_exit_closes_the_psycopg_connection_pool():
     gunicorn_config.worker_exit(None, None)
 
     assert pool.closed is True
-    assert conn.pool is None
+    assert conn.alias not in conn._connection_pools

@@ -1,0 +1,24 @@
+from django.apps import AppConfig
+
+
+class BackendAppConfig(AppConfig):
+    default_auto_field = "django.db.models.BigAutoField"
+    name = "app"
+
+    def ready(self) -> None:
+        from django.conf import settings
+        from django.core.exceptions import ImproperlyConfigured
+
+        def stop(message: str) -> None:
+            raise ImproperlyConfigured(message)
+
+        if settings.DEPLOYED and settings.DEBUG:
+            stop("DEBUG cannot be true when deployed.")
+        if settings.DEV_LOGIN and (settings.DEPLOYED or not settings.DEBUG):
+            stop("DEV_LOGIN is usable only with DEBUG on a local machine.")
+        if "*" in settings.ALLOWED_HOSTS:
+            stop("ALLOWED_HOSTS cannot contain *. Write a suffix such as .example.com instead.")
+        if settings.SERVED_STUB_ACTIONS and (settings.DEPLOYED or not settings.DEBUG):
+            stop("SERVED_STUB_ACTIONS is usable only with DEBUG on a local machine.")
+        if settings.DATABASE_POOL_MAX < 0:
+            stop("DATABASE_POOL_MAX cannot be negative.")

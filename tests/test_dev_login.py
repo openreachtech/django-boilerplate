@@ -4,7 +4,7 @@ Protects:
 - /api/dev/login routes answer 404 and dev cookies are ignored unless local DEBUG with DEV_LOGIN
 - choosing a user sets a signed cookie and uses real DB memberships
 - tampered cookies and unknown users answer 401
-- dev routes answer an unaccepted method with JSON 405 and the Allow header
+- dev routes answer unaccepted methods with JSON 405 before CSRF and enforce CSRF on accepted POSTs
 - DEV_LOGIN_AS resolves the user and emits a WARNING auth.dev_login audit line
 """
 
@@ -14,7 +14,8 @@ import json
 import pytest
 from django.contrib.auth import get_user_model
 from django.http import HttpResponse
-from django.urls import clear_url_caches
+from django.test import Client
+from django.urls import URLPattern, clear_url_caches
 
 import config.urls
 from app import api, arguments
@@ -263,3 +264,79 @@ def test_dev_login_as_setting_resolves_user_and_audits_warning(
     assert response.status_code == 200
     assert response.json()["user"]["username"] == "reader"
     assert audit_lines() == [{"event": "auth.dev_login", "as": "reader"}]
+
+
+def test_dev_routes_declare_allowed_methods(enable_dev_login):
+    dev_patterns = [
+        entry
+        for entry in config.urls.urlpatterns
+        if isinstance(entry, URLPattern) and str(entry.pattern).startswith("api/dev/")
+    ]
+    assert len(dev_patterns) == 3
+    for entry in dev_patterns:
+        allowed = getattr(entry.callback, "allowed_methods", None)
+        assert isinstance(allowed, tuple) and allowed, str(entry.pattern)
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "allow"),
+    [
+        ("post", "/api/dev/login", "GET"),
+        ("put", "/api/dev/login", "GET"),
+        ("patch", "/api/dev/login", "GET"),
+        ("delete", "/api/dev/login", "GET"),
+        ("put", "/api/dev/login/choose", "POST"),
+        ("patch", "/api/dev/login/choose", "POST"),
+        ("delete", "/api/dev/login/choose", "POST"),
+        ("put", "/api/dev/logout", "POST"),
+        ("patch", "/api/dev/logout", "POST"),
+        ("delete", "/api/dev/logout", "POST"),
+    ],
+)
+def test_dev_routes_answer_unaccepted_unsafe_methods_with_405_before_csrf(
+    enable_dev_login, method, path, allow
+):
+    csrf_client = Client(enforce_csrf_checks=True)
+    response = getattr(csrf_client, method)(path)
+    assert response.status_code == 405
+    assert response["Content-Type"] == "application/json"
+    assert response.json() == {"detail": "This method is not allowed."}
+    assert response["Allow"] == allow
+
+
+def test_dev_post_routes_enforce_csrf_with_no_state_change(enable_dev_login, reader):
+    csrf_client = Client(enforce_csrf_checks=True)
+
+    choose_no_csrf = csrf_client.post(
+        "/api/dev/login/choose",
+        data=json.dumps({"username": "reader"}),
+        content_type="application/json",
+    )
+    assert choose_no_csrf.status_code == 403
+    assert choose_no_csrf.json() == {"detail": "CSRF verification failed."}
+    assert "Allow" not in choose_no_csrf
+    assert DEV_AS_COOKIE not in choose_no_csrf.cookies
+    assert csrf_client.get("/api/v1/me").status_code == 401
+
+    listing = csrf_client.get("/api/dev/login")
+    assert listing.status_code == 200
+    token = listing.cookies["csrftoken"].value
+
+    choose_with_csrf = csrf_client.post(
+        "/api/dev/login/choose",
+        data=json.dumps({"username": "reader"}),
+        content_type="application/json",
+        headers={"X-CSRFToken": token},
+    )
+    assert choose_with_csrf.status_code == 200
+    assert csrf_client.get("/api/v1/me").json()["user"]["username"] == "reader"
+
+    logout_no_csrf = csrf_client.post("/api/dev/logout")
+    assert logout_no_csrf.status_code == 403
+    assert logout_no_csrf.json() == {"detail": "CSRF verification failed."}
+    assert "Allow" not in logout_no_csrf
+    assert csrf_client.get("/api/v1/me").json()["user"]["username"] == "reader"
+
+    logout_with_csrf = csrf_client.post("/api/dev/logout", headers={"X-CSRFToken": token})
+    assert logout_with_csrf.status_code == 200
+    assert csrf_client.get("/api/v1/me").status_code == 401

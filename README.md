@@ -54,7 +54,9 @@ uv run python manage.py migrate
 
 A method a route does not accept answers 405 with `{"detail": ...}` and the `Allow` header.
 
-Failed sign-ins are counted in the database, so every copy of the service shares the count. Within `SIGN_IN_FAILURE_WINDOW_SECONDS` (default 900), a username with `SIGN_IN_FAILURES_PER_USERNAME` failures (default 5) or a client address (`REMOTE_ADDR`) with `SIGN_IN_FAILURES_PER_ADDRESS` failures (default 20) is refused with 429, whether the username exists or not. A successful sign-in clears that username's failures. Behind a proxy, `REMOTE_ADDR` is the proxy's address, so the address limit then counts every client together.
+Failed sign-ins are counted in the database, so every copy of the service shares the count. Within `SIGN_IN_FAILURE_WINDOW_SECONDS` (default 900), a username with `SIGN_IN_FAILURES_PER_USERNAME` failures (default 5) or a client address with `SIGN_IN_FAILURES_PER_ADDRESS` failures (default 20) is refused with 429, whether the username exists or not. A successful sign-in clears that username's failures.
+
+`SIGN_IN_TRUSTED_PROXY_HOPS` says how many proxies in front of the service append to `X-Forwarded-For` (default 1 when deployed, 0 otherwise). With 0 the client address is `REMOTE_ADDR`. With N the client address is the Nth entry from the right of `X-Forwarded-For`, so entries a caller writes on the left change nothing. When that entry is missing or is not an IP address, the request skips the address limit and the username limit still applies. Set it to the number of proxies that actually append to the header: too high lets a caller choose their address, too low counts every client behind the last proxy together.
 
 When `DEBUG=true`, `DEV_LOGIN=true`, and `K_SERVICE` is unset, `/api/dev/login`, `/api/dev/login/choose`, and `/api/dev/logout` are also mounted for local role switching.
 

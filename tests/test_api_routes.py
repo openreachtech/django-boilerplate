@@ -5,7 +5,7 @@ Protects:
 - /api/healthz answers a constant without login
 - /api/v1/me sets the CSRF cookie even on 401 and lists only the caller's accounts ordered by name
 - /api/v1/login and /api/v1/logout enforce CSRF, validate inputs, and manage DB sessions
-- every route answers 405 to a method it does not accept
+- every route answers 405 to a method it does not accept, as JSON with the Allow header
 """
 
 import json
@@ -21,6 +21,8 @@ from config.urls import urlpatterns
 from tests.helpers import assert_shape
 
 HTTP_METHODS = ("get", "post", "put", "patch", "delete", "head", "options", "trace")
+METHODS_WITH_BODY = ("get", "post", "put", "patch", "delete", "options", "trace")
+NOT_ALLOWED = {"detail": "This method is not allowed."}
 
 
 def _iter_routes(patterns, prefix: str = "") -> list[str]:
@@ -54,6 +56,44 @@ def test_every_route_outside_the_public_list_refuses_anonymous_caller_on_every_m
     statuses = {method: getattr(client, method)(path).status_code for method in HTTP_METHODS}
     assert set(statuses.values()) <= {401, 405}, statuses
     assert 401 in statuses.values(), statuses
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("path", [f"/{route}" for route in ALL_ROUTES])
+def test_every_route_answers_an_unaccepted_method_with_json_and_the_allow_header(client, path):
+    responses = {method: getattr(client, method)(path) for method in METHODS_WITH_BODY}
+    refused = {method: r for method, r in responses.items() if r.status_code == 405}
+    assert refused, path
+    for method, response in refused.items():
+        assert response["Content-Type"] == "application/json", method
+        assert response.json() == NOT_ALLOWED, method
+        assert response["Allow"] in {"GET", "POST"}, method
+
+
+@pytest.mark.django_db
+def test_a_get_on_the_action_endpoint_answers_405_as_json_with_allow_post(client, reader):
+    client.force_login(reader)
+    response = client.get("/api/v1/call")
+    assert response.status_code == 405
+    assert response["Content-Type"] == "application/json"
+    assert response.json() == NOT_ALLOWED
+    assert response["Allow"] == "POST"
+
+
+@pytest.mark.django_db
+def test_a_post_on_the_health_check_answers_405_as_json_with_allow_get(client):
+    response = client.post("/api/healthz")
+    assert response.status_code == 405
+    assert response["Content-Type"] == "application/json"
+    assert response.json() == NOT_ALLOWED
+    assert response["Allow"] == "GET"
+
+
+@pytest.mark.django_db
+def test_a_head_request_on_a_post_route_keeps_the_allow_header(client):
+    response = client.head("/api/v1/login")
+    assert response.status_code == 405
+    assert response["Allow"] == "POST"
 
 
 @pytest.mark.django_db

@@ -25,7 +25,12 @@ if not SECRET_KEY:
         )
 
 ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["127.0.0.1", "localhost"])
-CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=[])
+_csrf_trusted_origins = env.list("CSRF_TRUSTED_ORIGINS", default=[])
+CSRF_TRUSTED_ORIGINS = (
+    _csrf_trusted_origins
+    if _csrf_trusted_origins or not DEBUG
+    else ["http://localhost:3000", "http://127.0.0.1:3000"]
+)
 SERVED_STUB_ACTIONS = env.list("SERVED_STUB_ACTIONS", default=[])
 DEV_LOGIN = env.bool("DEV_LOGIN", default=False)
 DEV_LOGIN_AS = env("DEV_LOGIN_AS", default="")

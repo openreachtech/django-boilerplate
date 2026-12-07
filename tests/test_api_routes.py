@@ -12,7 +12,7 @@ import json
 
 import pytest
 from django.test import Client
-from django.urls import URLPattern
+from django.urls import URLPattern, URLResolver, include, path
 
 from app.api import PUBLIC_PATHS
 from app.contracts import MeResponse
@@ -20,23 +20,40 @@ from app.models import Customer, Membership
 from config.urls import urlpatterns
 from tests.helpers import assert_shape
 
-PROTECTED_ROUTES = sorted(
-    f"/{pattern.pattern}"
-    for pattern in urlpatterns
-    if isinstance(pattern, URLPattern) and str(pattern.pattern) not in PUBLIC_PATHS
-)
+HTTP_METHODS = ("get", "post", "put", "patch", "delete")
+
+
+def _iter_routes(patterns, prefix: str = "") -> list[str]:
+    routes: list[str] = []
+    for entry in patterns:
+        joined = f"{prefix}{entry.pattern}"
+        if isinstance(entry, URLResolver):
+            routes.extend(_iter_routes(entry.url_patterns, joined))
+        elif isinstance(entry, URLPattern):
+            routes.append(joined)
+    return routes
+
+
+ALL_ROUTES = sorted(_iter_routes(urlpatterns))
+PROTECTED_ROUTES = [f"/{route}" for route in ALL_ROUTES if route not in PUBLIC_PATHS]
 
 
 def test_every_route_sits_under_api_prefix():
-    for pattern in urlpatterns:
-        assert str(pattern.pattern).startswith("api/")
+    for route in ALL_ROUTES:
+        assert route.startswith("api/")
+
+
+def test_iter_routes_walks_nested_include_resolvers():
+    nested = [path("api/v1/nested/", include(([path("items", lambda r: None)], "nested")))]
+    assert _iter_routes(nested) == ["api/v1/nested/items"]
 
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("path", PROTECTED_ROUTES)
-def test_every_route_outside_the_public_list_answers_401_without_login(client, path):
-    statuses = {client.get(path).status_code, client.post(path).status_code}
-    assert 401 in statuses
+def test_every_route_outside_the_public_list_refuses_anonymous_caller_on_every_method(client, path):
+    statuses = {method: getattr(client, method)(path).status_code for method in HTTP_METHODS}
+    assert set(statuses.values()) <= {401, 405}, statuses
+    assert 401 in statuses.values(), statuses
 
 
 @pytest.mark.django_db

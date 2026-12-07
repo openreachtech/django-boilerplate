@@ -18,6 +18,8 @@ uv run python manage.py migrate
 uv run python manage.py runserver 127.0.0.1:8000
 ```
 
+The backend listens on `127.0.0.1:8000` (`runserver`), while the paired Next.js dev server runs on `http://localhost:3000` (or `http://127.0.0.1:3000`) and proxies `/api/*` to it. When `DEBUG=true` and `CSRF_TRUSTED_ORIGINS` is unset, Django trusts both `http://localhost:3000` and `http://127.0.0.1:3000` automatically; production (`DEBUG=false`) requires `CSRF_TRUSTED_ORIGINS` to be set explicitly.
+
 Stop local PostgreSQL when finished:
 
 ```bash
@@ -60,5 +62,5 @@ When `DEBUG=true`, `DEV_LOGIN=true`, and `K_SERVICE` is unset, `/api/dev/login`,
 | `app/` | Models, authentication, action endpoint, validators, contracts, stubs, audit logging, dev login |
 | `tests/` | pytest-django test suite |
 | `Dockerfile` | Production container image listening on `$PORT` |
-| `hora-cloud.yaml` | Example multi-service Hora Cloud app definition (`web` main + `api` path `/api`) |
+| `hora-cloud.yaml` | Example multi-service Hora Cloud app definition (`web` main + `api` path `/api`). Replace the placeholder image repositories (`example/app-web`, `example/app-api`) during `/hora-setup` or before deployment. |
 | `compose.yaml` | Local PostgreSQL 16 service bound to `127.0.0.1:55433` |

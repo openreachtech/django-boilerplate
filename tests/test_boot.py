@@ -8,6 +8,7 @@ Protects:
 - .env is read locally and never when K_SERVICE is set
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -137,3 +138,38 @@ def test_dotenv_is_read_on_a_local_machine():
 
 def test_dotenv_is_not_read_when_deployed():
     assert _dotenv_was_read("api-svc") == "False"
+
+
+def _csrf_trusted_origins(debug: str, env_value: str | None) -> list[str]:
+    code = "import json, config.settings as s; print(json.dumps(s.CSRF_TRUSTED_ORIGINS))"
+    env = {
+        **os.environ,
+        "K_SERVICE": "test-probe",
+        "DEBUG": debug,
+        "DJANGO_SECRET_KEY": "test-key-" + "0123456789abcdef" * 4,
+    }
+    if env_value is None:
+        env.pop("CSRF_TRUSTED_ORIGINS", None)
+    else:
+        env["CSRF_TRUSTED_ORIGINS"] = env_value
+    out = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, check=True
+    )
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def test_dev_csrf_trusted_origins_default_to_nextjs_ports_when_debug_and_unset():
+    assert _csrf_trusted_origins("true", None) == [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ]
+    assert _csrf_trusted_origins("true", "") == [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ]
+    assert _csrf_trusted_origins("true", "http://localhost:4000") == ["http://localhost:4000"]
+
+
+def test_production_csrf_trusted_origins_stays_empty_when_unset():
+    assert _csrf_trusted_origins("false", None) == []
+    assert _csrf_trusted_origins("false", "https://app.example.com") == ["https://app.example.com"]

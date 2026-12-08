@@ -1,0 +1,220 @@
+"""A misconfigured process stops at start-up, before the first request.
+
+Protects:
+- DEBUG and DEV_LOGIN are refused when deployed
+- DEV_LOGIN and SERVED_STUB_ACTIONS require DEBUG on a local machine
+- a wildcard in ALLOWED_HOSTS and a negative DATABASE_POOL_MAX are refused
+- a sign-in limit or window below one is refused
+- a negative SIGN_IN_TRUSTED_PROXY_HOPS is refused, and a deployment trusts one hop by default
+- an empty DJANGO_SECRET_KEY fails when config.settings is imported with DEBUG off
+- .env is read locally and never when K_SERVICE is set
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from django.apps import apps
+from django.core.exceptions import ImproperlyConfigured
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _ready():
+    apps.get_app_config("app").ready()
+
+
+def _dotenv_was_read(k_service: str) -> str:
+    code = (
+        "import environ, unittest.mock as m;"
+        "p = m.patch.object(environ.Env, 'read_env'); r = p.start();"
+        "import config.settings;"
+        "print(r.called)"
+    )
+    env = {
+        **os.environ,
+        "K_SERVICE": k_service,
+        "DEBUG": "false",
+        "DJANGO_SECRET_KEY": "test-key-" + "0123456789abcdef" * 4,
+    }
+    out = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, check=True
+    )
+    return out.stdout.strip().splitlines()[-1]
+
+
+def test_the_test_settings_start_cleanly():
+    _ready()
+
+
+def test_debug_is_refused_when_deployed(settings):
+    settings.DEPLOYED = True
+    settings.DEBUG = True
+    settings.DEV_LOGIN = False
+    with pytest.raises(ImproperlyConfigured, match="DEBUG"):
+        _ready()
+
+
+def test_dev_login_is_refused_when_deployed(settings):
+    settings.DEPLOYED = True
+    settings.DEBUG = False
+    settings.DEV_LOGIN = True
+    with pytest.raises(ImproperlyConfigured, match="DEV_LOGIN"):
+        _ready()
+
+
+def test_dev_login_is_refused_without_debug(settings):
+    settings.DEPLOYED = False
+    settings.DEBUG = False
+    settings.DEV_LOGIN = True
+    with pytest.raises(ImproperlyConfigured, match="DEV_LOGIN"):
+        _ready()
+
+
+def test_dev_login_starts_locally_with_debug(settings):
+    settings.DEPLOYED = False
+    settings.DEBUG = True
+    settings.DEV_LOGIN = True
+    _ready()
+
+
+def test_allowed_hosts_refuses_a_wildcard(settings):
+    settings.ALLOWED_HOSTS = ["*"]
+    with pytest.raises(ImproperlyConfigured, match="ALLOWED_HOSTS"):
+        _ready()
+
+
+def test_a_served_stub_is_refused_without_debug(settings):
+    settings.DEBUG = False
+    settings.SERVED_STUB_ACTIONS = ["list_items"]
+    with pytest.raises(ImproperlyConfigured, match="SERVED_STUB_ACTIONS"):
+        _ready()
+
+
+def test_a_served_stub_is_refused_when_deployed(settings):
+    settings.DEPLOYED = True
+    settings.DEBUG = False
+    settings.SERVED_STUB_ACTIONS = ["list_items"]
+    with pytest.raises(ImproperlyConfigured, match="SERVED_STUB_ACTIONS"):
+        _ready()
+
+
+def test_a_served_stub_starts_locally_with_debug(settings):
+    settings.DEPLOYED = False
+    settings.DEBUG = True
+    settings.SERVED_STUB_ACTIONS = ["list_items"]
+    _ready()
+
+
+def test_negative_database_pool_max_is_refused(settings):
+    settings.DATABASE_POOL_MAX = -1
+    with pytest.raises(ImproperlyConfigured, match="DATABASE_POOL_MAX"):
+        _ready()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "SIGN_IN_FAILURES_PER_USERNAME",
+        "SIGN_IN_FAILURES_PER_ADDRESS",
+        "SIGN_IN_FAILURE_WINDOW_SECONDS",
+    ],
+)
+def test_a_sign_in_limit_below_one_is_refused(settings, name):
+    setattr(settings, name, 0)
+    with pytest.raises(ImproperlyConfigured, match=name):
+        _ready()
+
+
+def test_a_negative_trusted_proxy_hop_count_is_refused(settings):
+    settings.SIGN_IN_TRUSTED_PROXY_HOPS = -1
+    with pytest.raises(ImproperlyConfigured, match="SIGN_IN_TRUSTED_PROXY_HOPS"):
+        _ready()
+
+
+def test_an_empty_secret_key_is_refused_at_settings_import_without_debug():
+    env = {
+        **os.environ,
+        "DEBUG": "false",
+        "DJANGO_SECRET_KEY": "",
+        "K_SERVICE": "api-svc",
+    }
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", "import config.settings"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "DJANGO_SECRET_KEY" in result.stderr
+
+
+def test_dotenv_is_read_on_a_local_machine():
+    assert _dotenv_was_read("") == "True"
+
+
+def test_dotenv_is_not_read_when_deployed():
+    assert _dotenv_was_read("api-svc") == "False"
+
+
+def _csrf_trusted_origins(debug: str, env_value: str | None) -> list[str]:
+    code = "import json, config.settings as s; print(json.dumps(s.CSRF_TRUSTED_ORIGINS))"
+    env = {
+        **os.environ,
+        "K_SERVICE": "test-probe",
+        "DEBUG": debug,
+        "DJANGO_SECRET_KEY": "test-key-" + "0123456789abcdef" * 4,
+    }
+    if env_value is None:
+        env.pop("CSRF_TRUSTED_ORIGINS", None)
+    else:
+        env["CSRF_TRUSTED_ORIGINS"] = env_value
+    out = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, check=True
+    )
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def test_dev_csrf_trusted_origins_default_to_nextjs_ports_when_debug_and_unset():
+    assert _csrf_trusted_origins("true", None) == [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ]
+    assert _csrf_trusted_origins("true", "") == [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ]
+    assert _csrf_trusted_origins("true", "http://localhost:4000") == ["http://localhost:4000"]
+
+
+def test_production_csrf_trusted_origins_stays_empty_when_unset():
+    assert _csrf_trusted_origins("false", None) == []
+    assert _csrf_trusted_origins("false", "https://app.example.com") == ["https://app.example.com"]
+
+
+def _trusted_proxy_hops(env_value: str | None) -> int:
+    code = "import config.settings as s; print(s.SIGN_IN_TRUSTED_PROXY_HOPS)"
+    env = {
+        **os.environ,
+        "K_SERVICE": "test-probe",
+        "DEBUG": "false",
+        "DJANGO_SECRET_KEY": "test-key-" + "0123456789abcdef" * 4,
+    }
+    env.pop("SIGN_IN_TRUSTED_PROXY_HOPS", None)
+    if env_value is not None:
+        env["SIGN_IN_TRUSTED_PROXY_HOPS"] = env_value
+    out = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, check=True
+    )
+    return int(out.stdout.strip().splitlines()[-1])
+
+
+def test_a_deployment_trusts_one_proxy_hop_unless_configured():
+    assert _trusted_proxy_hops(None) == 1
+    assert _trusted_proxy_hops("2") == 2
+    assert _trusted_proxy_hops("0") == 0

@@ -8,6 +8,8 @@ Protects:
 - a negative SIGN_IN_TRUSTED_PROXY_HOPS is refused, and a deployment trusts one hop by default
 - an empty DJANGO_SECRET_KEY fails when config.settings is imported with DEBUG off
 - .env is read locally and never when K_SERVICE is set
+- X-Forwarded-Proto is trusted only under TRUST_FORWARDED_PROTO, never by being deployed
+- SESSION_COOKIE_NAME is read from the environment
 """
 
 import json
@@ -218,3 +220,38 @@ def test_a_deployment_trusts_one_proxy_hop_unless_configured():
     assert _trusted_proxy_hops(None) == 1
     assert _trusted_proxy_hops("2") == 2
     assert _trusted_proxy_hops("0") == 0
+
+
+def _deployed_setting(name: str, **overrides: str | None):
+    code = f"import json, config.settings as s; print(json.dumps(s.{name}))"
+    env = {
+        **os.environ,
+        "K_SERVICE": "test-probe",
+        "DEBUG": "false",
+        "DJANGO_SECRET_KEY": "test-key-" + "0123456789abcdef" * 4,
+    }
+    for key, value in overrides.items():
+        env.pop(key, None)
+        if value is not None:
+            env[key] = value
+    out = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, check=True
+    )
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def test_a_deployment_trusts_no_forwarded_scheme_unless_opted_in():
+    assert _deployed_setting("SECURE_PROXY_SSL_HEADER", TRUST_FORWARDED_PROTO=None) is None
+    assert _deployed_setting("SECURE_PROXY_SSL_HEADER", TRUST_FORWARDED_PROTO="false") is None
+    assert _deployed_setting("SECURE_PROXY_SSL_HEADER", TRUST_FORWARDED_PROTO="true") == [
+        "HTTP_X_FORWARDED_PROTO",
+        "https",
+    ]
+
+
+def test_the_session_cookie_name_comes_from_the_environment():
+    assert _deployed_setting("SESSION_COOKIE_NAME", SESSION_COOKIE_NAME=None) == "sessionid"
+    assert (
+        _deployed_setting("SESSION_COOKIE_NAME", SESSION_COOKIE_NAME="acceptance_sessionid")
+        == "acceptance_sessionid"
+    )

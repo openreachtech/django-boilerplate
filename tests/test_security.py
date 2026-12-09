@@ -4,9 +4,16 @@ Protects:
 - responses carry X-Frame-Options, Content-Security-Policy, and related security headers
 - sessions use the database backend and CSRF_COOKIE_HTTPONLY is False
 - manage.py check --deploy passes with production-like settings
+- behind a proxy that ends TLS, a sign-in from the public origin needs the trusted forwarded scheme
+  or the origin in CSRF_TRUSTED_ORIGINS, and a forwarded scheme nobody trusts is ignored
 """
 
+import json
+
+import pytest
+from django.contrib.sessions.models import Session
 from django.core.management import call_command
+from django.test import Client
 
 
 def test_pages_cannot_be_framed(client):
@@ -36,3 +43,68 @@ def test_deploy_check_passes_with_production_like_settings(settings):
     settings.DEBUG = False
     settings.SECRET_KEY = "deploy-test-key-" + "0123456789abcdef" * 3  # noqa: S105
     call_command("check", "--deploy", "--fail-level", "WARNING")
+
+
+PUBLIC_HOST = "app.example.com"
+PUBLIC_ORIGIN = f"https://{PUBLIC_HOST}"
+FORWARDED_HTTPS = {"HTTP_HOST": PUBLIC_HOST, "HTTP_X_FORWARDED_PROTO": "https"}
+
+
+@pytest.fixture
+def behind_tls_proxy(settings):
+    settings.DEBUG = False
+    settings.ALLOWED_HOSTS = [PUBLIC_HOST]
+    settings.CSRF_TRUSTED_ORIGINS = []
+    settings.SECURE_PROXY_SSL_HEADER = None
+    settings.SECURE_SSL_REDIRECT = False
+    return settings
+
+
+def _sign_in_from(origin):
+    csrf_client = Client(enforce_csrf_checks=True)
+    token = csrf_client.get("/api/v1/me", **FORWARDED_HTTPS).cookies["csrftoken"].value
+    return csrf_client.post(
+        "/api/v1/login",
+        data=json.dumps({"username": "reader", "password": "reader-test-password"}),
+        content_type="application/json",
+        headers={"X-CSRFToken": token},
+        HTTP_ORIGIN=origin,
+        **FORWARDED_HTTPS,
+    )
+
+
+@pytest.mark.django_db
+def test_a_trusted_forwarded_scheme_signs_in_from_the_public_origin(behind_tls_proxy, reader):
+    behind_tls_proxy.SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+    response = _sign_in_from(PUBLIC_ORIGIN)
+
+    assert response.status_code == 200
+    assert response["Strict-Transport-Security"].startswith("max-age=31536000")
+
+
+@pytest.mark.django_db
+def test_an_origin_outside_the_request_and_the_list_is_refused(behind_tls_proxy, reader):
+    behind_tls_proxy.SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+    response = _sign_in_from("https://evil.example.com")
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "CSRF verification failed."}
+    assert Session.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_an_untrusted_forwarded_scheme_does_not_make_the_request_secure(behind_tls_proxy, reader):
+    response = _sign_in_from(PUBLIC_ORIGIN)
+
+    assert response.status_code == 403
+    assert "Strict-Transport-Security" not in response
+    assert Session.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_a_listed_public_origin_signs_in_without_the_forwarded_scheme(behind_tls_proxy, reader):
+    behind_tls_proxy.CSRF_TRUSTED_ORIGINS = [PUBLIC_ORIGIN]
+
+    assert _sign_in_from(PUBLIC_ORIGIN).status_code == 200

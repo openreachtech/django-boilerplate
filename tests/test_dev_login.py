@@ -4,6 +4,8 @@ Protects:
 - /api/dev/login routes answer 404 and dev cookies are ignored unless local DEBUG with DEV_LOGIN
 - choosing a user sets a signed cookie and uses real DB memberships
 - tampered cookies and unknown users answer 401
+- the development logout ends the Django session too, so no password user is handed back
+- the development cookie names start with SESSION_COOKIE_NAME, so two local stacks keep apart
 - dev routes answer unaccepted methods with JSON 405 before CSRF and enforce CSRF on accepted POSTs
 - DEV_LOGIN_AS resolves the user and emits a WARNING auth.dev_login audit line
 """
@@ -13,21 +15,22 @@ import json
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.contrib.sessions.models import Session
 from django.http import HttpResponse
 from django.test import Client
 from django.urls import URLPattern, clear_url_caches
 
 import config.urls
 from app import api, arguments
-from app.auth import DEV_AS_COOKIE, DEV_AS_SALT
+from app.auth import DEV_AS_SALT, dev_as_cookie, dev_logged_out_cookie
 
 pytestmark = pytest.mark.django_db
 
 
 def _signed_dev_cookie(username: str) -> str:
     response = HttpResponse()
-    response.set_signed_cookie(DEV_AS_COOKIE, username, salt=DEV_AS_SALT)
-    return response.cookies[DEV_AS_COOKIE].value
+    response.set_signed_cookie(dev_as_cookie(), username, salt=DEV_AS_SALT)
+    return response.cookies[dev_as_cookie()].value
 
 
 @pytest.fixture
@@ -55,7 +58,7 @@ def test_dev_cookie_is_ignored_when_deployed(client, reader, settings):
     settings.DEPLOYED = True
     settings.DEBUG = False
     settings.DEV_LOGIN = False
-    client.cookies[DEV_AS_COOKIE] = _signed_dev_cookie(reader.username)
+    client.cookies[dev_as_cookie()] = _signed_dev_cookie(reader.username)
     assert client.get("/api/dev/login").status_code == 404
     assert client.get("/api/v1/me").status_code == 401
 
@@ -80,7 +83,7 @@ def test_dev_login_lists_users_and_signs_in_a_reader_with_real_grants(
         content_type="application/json",
     )
     assert chosen.status_code == 200
-    assert DEV_AS_COOKIE in chosen.cookies
+    assert dev_as_cookie() in chosen.cookies
 
     me_response = client.get("/api/v1/me")
     assert me_response.status_code == 200
@@ -120,11 +123,11 @@ def test_stranger_via_dev_login_has_no_customer_access(enable_dev_login, client,
 
 
 def test_tampered_and_unknown_dev_cookies_answer_401(enable_dev_login, client, audit_lines):
-    client.cookies[DEV_AS_COOKIE] = "tampered:value"
+    client.cookies[dev_as_cookie()] = "tampered:value"
     assert client.get("/api/v1/me").status_code == 401
     assert [line["reason"] for line in audit_lines()] == ["invalid_dev_cookie"]
 
-    client.cookies[DEV_AS_COOKIE] = _signed_dev_cookie("no-such-user")
+    client.cookies[dev_as_cookie()] = _signed_dev_cookie("no-such-user")
     assert client.get("/api/v1/me").status_code == 401
     assert [line["reason"] for line in audit_lines()] == ["invalid_dev_cookie", "unknown_dev_user"]
 
@@ -155,6 +158,65 @@ def test_real_login_and_logout_clear_dev_cookie(enable_dev_login, client, reader
     logout_response = client.post("/api/v1/logout")
     assert logout_response.status_code == 200
     assert client.get("/api/v1/me").status_code == 401
+
+
+def test_dev_logout_ends_the_password_session_too(enable_dev_login, client, reader, writer):
+    login_response = client.post(
+        "/api/v1/login",
+        data=json.dumps({"username": "writer", "password": "writer-test-password"}),
+        content_type="application/json",
+    )
+    assert login_response.status_code == 200
+    client.post(
+        "/api/dev/login/choose",
+        data=json.dumps({"username": "reader"}),
+        content_type="application/json",
+    )
+    assert client.get("/api/v1/me").json()["user"]["username"] == "reader"
+    assert Session.objects.count() == 1
+
+    assert client.post("/api/dev/logout").status_code == 200
+
+    assert Session.objects.count() == 0
+    assert client.get("/api/v1/me").status_code == 401
+
+
+@pytest.mark.parametrize("stack", ["sessionid", "acceptance_sessionid"])
+def test_choosing_an_identity_writes_the_cookie_named_after_the_stack(
+    enable_dev_login, client, reader, settings, stack
+):
+    settings.SESSION_COOKIE_NAME = stack
+    chosen = client.post(
+        "/api/dev/login/choose",
+        data=json.dumps({"username": "reader"}),
+        content_type="application/json",
+    )
+    assert chosen.status_code == 200
+    assert f"{stack}_dev_as" in chosen.cookies
+    assert client.get("/api/v1/me").json()["user"]["username"] == "reader"
+
+
+def test_two_session_cookie_names_keep_two_local_stacks_apart(
+    enable_dev_login, client, reader, settings
+):
+    settings.DEV_LOGIN_AS = reader.username
+
+    def me_on(stack):
+        settings.SESSION_COOKIE_NAME = stack
+        return client.get("/api/v1/me")
+
+    for stack in ("sessionid", "acceptance_sessionid"):
+        response = me_on(stack)
+        assert response.status_code == 200
+        assert response.json()["user"]["username"] == "reader"
+
+    settings.SESSION_COOKIE_NAME = "acceptance_sessionid"
+    assert client.post("/api/dev/logout").status_code == 200
+
+    assert me_on("acceptance_sessionid").status_code == 401
+    default_stack = me_on("sessionid")
+    assert default_stack.status_code == 200
+    assert default_stack.json()["user"]["username"] == "reader"
 
 
 @pytest.mark.parametrize(
@@ -252,7 +314,7 @@ def test_production_logout_does_not_set_dev_marker_cookie_and_ignores_dev_login_
     client.force_login(reader)
     logout_response = client.post("/api/v1/logout")
     assert logout_response.status_code == 200
-    assert "app_dev_logged_out" not in logout_response.cookies
+    assert dev_logged_out_cookie() not in logout_response.cookies
     assert client.get("/api/v1/me").status_code == 401
 
 
@@ -315,7 +377,7 @@ def test_dev_post_routes_enforce_csrf_with_no_state_change(enable_dev_login, rea
     assert choose_no_csrf.status_code == 403
     assert choose_no_csrf.json() == {"detail": "CSRF verification failed."}
     assert "Allow" not in choose_no_csrf
-    assert DEV_AS_COOKIE not in choose_no_csrf.cookies
+    assert dev_as_cookie() not in choose_no_csrf.cookies
     assert csrf_client.get("/api/v1/me").status_code == 401
 
     listing = csrf_client.get("/api/dev/login")

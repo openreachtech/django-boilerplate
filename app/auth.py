@@ -14,9 +14,7 @@ from app.models import Membership
 CUSTOMER_HEADER = "X-Customer-Id"
 CUSTOMER_ID_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
 MAX_CUSTOMER_ID = 9_223_372_036_854_775_807
-DEV_AS_COOKIE = "app_dev_as"
 DEV_AS_SALT = "app-dev-login"
-DEV_LOGGED_OUT_COOKIE = "app_dev_logged_out"
 
 
 @dataclass(frozen=True)
@@ -31,6 +29,16 @@ class Principal:
 
     def with_customer(self, customer_id: int, can_write: bool) -> Principal:
         return replace(self, customer_id=customer_id, can_write=can_write)
+
+
+def dev_as_cookie() -> str:
+    """Name the signed development identity cookie after this stack's session cookie."""
+    return f"{settings.SESSION_COOKIE_NAME}_dev_as"
+
+
+def dev_logged_out_cookie() -> str:
+    """Name the development signed-out marker cookie after this stack's session cookie."""
+    return f"{settings.SESSION_COOKIE_NAME}_dev_logged_out"
 
 
 def dev_login_allowed() -> bool:
@@ -49,9 +57,9 @@ def _resolve_dev_user(
 
 
 def authenticate(request: HttpRequest) -> tuple[Principal | None, JsonResponse | None]:
-    if dev_login_allowed() and request.COOKIES.get(DEV_AS_COOKIE):
+    if dev_login_allowed() and request.COOKIES.get(dev_as_cookie()):
         try:
-            username = request.get_signed_cookie(DEV_AS_COOKIE, salt=DEV_AS_SALT)
+            username = request.get_signed_cookie(dev_as_cookie(), salt=DEV_AS_SALT)
         except BadSignature:
             audit.auth_refused(request, "invalid_dev_cookie")
             return None, JsonResponse({"detail": "Sign in to continue."}, status=401)
@@ -61,7 +69,7 @@ def authenticate(request: HttpRequest) -> tuple[Principal | None, JsonResponse |
     if user.is_authenticated:
         return Principal(user_id=user.pk, username=user.get_username(), email=user.email), None
 
-    if dev_login_allowed() and not request.COOKIES.get(DEV_LOGGED_OUT_COOKIE):
+    if dev_login_allowed() and not request.COOKIES.get(dev_logged_out_cookie()):
         default_username = settings.DEV_LOGIN_AS.strip()
         if default_username:
             return _resolve_dev_user(request, default_username)

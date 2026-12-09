@@ -15,10 +15,10 @@ from app import audit, sign_in_limit, stubs
 from app.actions import ActionError, ActionHandler, items
 from app.arguments import LoginArgumentsSerializer, flatten_errors, validate_arguments
 from app.auth import (
-    DEV_AS_COOKIE,
-    DEV_LOGGED_OUT_COOKIE,
     Principal,
     authenticate,
+    dev_as_cookie,
+    dev_logged_out_cookie,
     dev_login_allowed,
     may_write,
     scope,
@@ -183,8 +183,8 @@ def login_view(request: HttpRequest) -> JsonResponse:
     principal = Principal(user_id=user.pk, username=user.get_username(), email=user.email)
     response = JsonResponse(_me_payload(principal), json_dumps_params={"ensure_ascii": False})
     if dev_login_allowed():
-        response.delete_cookie(DEV_AS_COOKIE)
-        response.delete_cookie(DEV_LOGGED_OUT_COOKIE)
+        response.delete_cookie(dev_as_cookie())
+        response.delete_cookie(dev_logged_out_cookie())
     return response
 
 
@@ -197,6 +197,6 @@ def logout_view(request: HttpRequest) -> JsonResponse:
     payload: LogoutResponse = {"ok": True}
     response = JsonResponse(payload)
     if dev_login_allowed():
-        response.delete_cookie(DEV_AS_COOKIE)
-        response.set_cookie(DEV_LOGGED_OUT_COOKIE, "1", httponly=True, samesite="Lax")
+        response.delete_cookie(dev_as_cookie())
+        response.set_cookie(dev_logged_out_cookie(), "1", httponly=True, samesite="Lax")
     return response

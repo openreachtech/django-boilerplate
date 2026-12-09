@@ -6,6 +6,7 @@ Protects:
 - tampered cookies and unknown users answer 401
 - the development logout ends the Django session too, so no password user is handed back
 - the development cookie names start with SESSION_COOKIE_NAME, so two local stacks keep apart
+- the signed-out marker an earlier build wrote as app_dev_logged_out applies until a choice
 - dev routes answer unaccepted methods with JSON 405 before CSRF and enforce CSRF on accepted POSTs
 - DEV_LOGIN_AS resolves the user and emits a WARNING auth.dev_login audit line
 """
@@ -212,6 +213,31 @@ def test_two_session_cookie_names_keep_two_local_stacks_apart(
     assert "acceptance_sessionid_dev_logged_out" in logged_out.cookies
     assert me_as("acceptance_sessionid") is None
     assert me_as("sessionid") == "writer"
+
+
+def test_the_signed_out_marker_of_an_earlier_build_still_suppresses_dev_login_as(
+    enable_dev_login, client, reader, settings
+):
+    settings.DEV_LOGIN_AS = reader.username
+    client.cookies["app_dev_logged_out"] = "1"
+
+    assert client.get("/api/v1/me").status_code == 401
+
+    chosen = client.post(
+        "/api/dev/login/choose",
+        data=json.dumps({"username": "reader"}),
+        content_type="application/json",
+    )
+    assert chosen.cookies["app_dev_logged_out"].value == ""
+    assert chosen.cookies["app_dev_logged_out"]["max-age"] == 0
+
+    client.cookies["app_dev_logged_out"] = "1"
+    signed_in = client.post(
+        "/api/v1/login",
+        data=json.dumps({"username": "reader", "password": "reader-test-password"}),
+        content_type="application/json",
+    )
+    assert signed_in.cookies["app_dev_logged_out"]["max-age"] == 0
 
 
 @pytest.mark.parametrize(

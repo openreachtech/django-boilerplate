@@ -4,6 +4,7 @@ Protects:
 - /api/dev/login routes answer 404 and dev cookies are ignored unless local DEBUG with DEV_LOGIN
 - choosing a user sets a signed cookie and uses real DB memberships
 - tampered cookies and unknown users answer 401
+- the development logout ends the Django session too, so no password user is handed back
 - dev routes answer unaccepted methods with JSON 405 before CSRF and enforce CSRF on accepted POSTs
 - DEV_LOGIN_AS resolves the user and emits a WARNING auth.dev_login audit line
 """
@@ -13,6 +14,7 @@ import json
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.contrib.sessions.models import Session
 from django.http import HttpResponse
 from django.test import Client
 from django.urls import URLPattern, clear_url_caches
@@ -154,6 +156,27 @@ def test_real_login_and_logout_clear_dev_cookie(enable_dev_login, client, reader
 
     logout_response = client.post("/api/v1/logout")
     assert logout_response.status_code == 200
+    assert client.get("/api/v1/me").status_code == 401
+
+
+def test_dev_logout_ends_the_password_session_too(enable_dev_login, client, reader, writer):
+    login_response = client.post(
+        "/api/v1/login",
+        data=json.dumps({"username": "writer", "password": "writer-test-password"}),
+        content_type="application/json",
+    )
+    assert login_response.status_code == 200
+    client.post(
+        "/api/dev/login/choose",
+        data=json.dumps({"username": "reader"}),
+        content_type="application/json",
+    )
+    assert client.get("/api/v1/me").json()["user"]["username"] == "reader"
+    assert Session.objects.count() == 1
+
+    assert client.post("/api/dev/logout").status_code == 200
+
+    assert Session.objects.count() == 0
     assert client.get("/api/v1/me").status_code == 401
 
 

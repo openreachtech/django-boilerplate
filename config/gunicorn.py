@@ -12,6 +12,7 @@ accesslog = "-"
 access_log_format = "%(m)s %(U)s %(s)s %(L)ss"
 errorlog = "-"
 # Gunicorn's default marks HTTPS from three headers sent via 127.0.0.1, before Django's flag.
+# Read from the process environment only: Gunicorn never loads the .env file Django reads.
 secure_scheme_headers = (
     {"X-FORWARDED-PROTO": "https"}
     if environ.Env().bool("TRUST_FORWARDED_PROTO", default=False)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth import logout as end_session
 from django.http import HttpRequest, JsonResponse
 from django.views.decorators.csrf import ensure_csrf_cookie
 
@@ -78,6 +79,7 @@ def choose(request: HttpRequest) -> JsonResponse:
 def logout(request: HttpRequest) -> JsonResponse:
     if not dev_login_allowed():
         return JsonResponse({"detail": "Not found."}, status=404)
+    end_session(request)
     response = JsonResponse({"ok": True})
     response.delete_cookie(DEV_AS_COOKIE)
     response.set_cookie(DEV_LOGGED_OUT_COOKIE, "1", httponly=True, samesite="Lax")

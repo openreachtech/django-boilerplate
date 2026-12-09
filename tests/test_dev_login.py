@@ -181,6 +181,21 @@ def test_dev_logout_ends_the_password_session_too(enable_dev_login, client, read
     assert client.get("/api/v1/me").status_code == 401
 
 
+@pytest.mark.parametrize("stack", ["sessionid", "acceptance_sessionid"])
+def test_choosing_an_identity_writes_the_cookie_named_after_the_stack(
+    enable_dev_login, client, reader, settings, stack
+):
+    settings.SESSION_COOKIE_NAME = stack
+    chosen = client.post(
+        "/api/dev/login/choose",
+        data=json.dumps({"username": "reader"}),
+        content_type="application/json",
+    )
+    assert chosen.status_code == 200
+    assert f"{stack}_dev_as" in chosen.cookies
+    assert client.get("/api/v1/me").json()["user"]["username"] == "reader"
+
+
 def test_two_session_cookie_names_keep_two_local_stacks_apart(
     enable_dev_login, client, reader, settings
 ):

@@ -249,10 +249,6 @@ def test_a_deployment_trusts_no_forwarded_scheme_unless_opted_in():
     ]
 
 
-def test_the_test_settings_trust_no_forwarded_scheme(settings):
-    assert settings.SECURE_PROXY_SSL_HEADER is None
-
-
 def test_the_session_cookie_name_comes_from_the_environment():
     assert _deployed_setting("SESSION_COOKIE_NAME", SESSION_COOKIE_NAME=None) == "sessionid"
     assert (

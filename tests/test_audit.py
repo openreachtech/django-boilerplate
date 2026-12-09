@@ -89,11 +89,11 @@ def test_a_call_without_login_leaves_one_auth_refused_line(client, audit_lines):
 
 @pytest.mark.django_db
 def test_an_account_not_granted_leaves_one_owner_refused_line(
-    client, reader, other_customer, audit_lines, caplog
+    client, reader, other_customer, audit_lines, caplog, settings
 ):
     client.force_login(reader)
     client.post("/api/v1/call", headers={"X-Customer-Id": str(other_customer.id)})
     lines = audit_lines()
     assert [line["event"] for line in lines] == ["owner.refused"]
     assert lines[0]["attempted_owner"] == str(other_customer.id)
-    assert client.cookies["sessionid"].value not in caplog.text
+    assert client.cookies[settings.SESSION_COOKIE_NAME].value not in caplog.text

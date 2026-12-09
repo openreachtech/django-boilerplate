@@ -4,8 +4,10 @@ Protects:
 - access_log_format logs method, path without query, status, and duration
 - Referer, User-Agent, and query string values never appear in access logs
 - worker_exit closes both active connections and the psycopg connection pool
+- Gunicorn trusts X-Forwarded-Proto only under TRUST_FORWARDED_PROTO, as Django does
 """
 
+import importlib
 import json
 from datetime import timedelta
 from types import SimpleNamespace
@@ -67,3 +69,33 @@ def test_worker_exit_closes_the_psycopg_connection_pool():
 
     assert pool.closed is True
     assert conn.alias not in conn._connection_pools
+
+
+def _scheme_headers_with(monkeypatch, flag):
+    if flag is None:
+        monkeypatch.delenv("TRUST_FORWARDED_PROTO", raising=False)
+    else:
+        monkeypatch.setenv("TRUST_FORWARDED_PROTO", flag)
+    module = importlib.reload(gunicorn_config)
+    cfg = Config()
+    cfg.set("secure_scheme_headers", module.secure_scheme_headers)
+    return cfg.secure_scheme_headers
+
+
+@pytest.fixture
+def reload_gunicorn_config_after():
+    yield
+    importlib.reload(gunicorn_config)
+
+
+@pytest.mark.parametrize("flag", [None, "false"])
+def test_gunicorn_trusts_no_forwarded_scheme_unless_opted_in(
+    monkeypatch, reload_gunicorn_config_after, flag
+):
+    assert _scheme_headers_with(monkeypatch, flag) == {}
+
+
+def test_gunicorn_trusts_only_x_forwarded_proto_when_opted_in(
+    monkeypatch, reload_gunicorn_config_after
+):
+    assert _scheme_headers_with(monkeypatch, "true") == {"X-FORWARDED-PROTO": "https"}

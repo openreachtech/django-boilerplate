@@ -7,7 +7,7 @@ from django.contrib.auth import logout as end_session
 from django.http import HttpRequest, JsonResponse
 from django.views.decorators.csrf import ensure_csrf_cookie
 
-from app.auth import DEV_AS_COOKIE, DEV_AS_SALT, DEV_LOGGED_OUT_COOKIE, dev_login_allowed
+from app.auth import DEV_AS_SALT, dev_as_cookie, dev_logged_out_cookie, dev_login_allowed
 from app.methods import require_get, require_post
 
 
@@ -65,13 +65,13 @@ def choose(request: HttpRequest) -> JsonResponse:
 
     response = JsonResponse({"ok": True, "username": user.get_username()})
     response.set_signed_cookie(
-        DEV_AS_COOKIE,
+        dev_as_cookie(),
         user.get_username(),
         salt=DEV_AS_SALT,
         httponly=True,
         samesite="Lax",
     )
-    response.delete_cookie(DEV_LOGGED_OUT_COOKIE)
+    response.delete_cookie(dev_logged_out_cookie())
     return response
 
 
@@ -81,6 +81,6 @@ def logout(request: HttpRequest) -> JsonResponse:
         return JsonResponse({"detail": "Not found."}, status=404)
     end_session(request)
     response = JsonResponse({"ok": True})
-    response.delete_cookie(DEV_AS_COOKIE)
-    response.set_cookie(DEV_LOGGED_OUT_COOKIE, "1", httponly=True, samesite="Lax")
+    response.delete_cookie(dev_as_cookie())
+    response.set_cookie(dev_logged_out_cookie(), "1", httponly=True, samesite="Lax")
     return response

@@ -22,15 +22,15 @@ from django.urls import URLPattern, clear_url_caches
 
 import config.urls
 from app import api, arguments
-from app.auth import DEV_AS_COOKIE, DEV_AS_SALT
+from app.auth import DEV_AS_SALT, dev_as_cookie, dev_logged_out_cookie
 
 pytestmark = pytest.mark.django_db
 
 
 def _signed_dev_cookie(username: str) -> str:
     response = HttpResponse()
-    response.set_signed_cookie(DEV_AS_COOKIE, username, salt=DEV_AS_SALT)
-    return response.cookies[DEV_AS_COOKIE].value
+    response.set_signed_cookie(dev_as_cookie(), username, salt=DEV_AS_SALT)
+    return response.cookies[dev_as_cookie()].value
 
 
 @pytest.fixture
@@ -58,7 +58,7 @@ def test_dev_cookie_is_ignored_when_deployed(client, reader, settings):
     settings.DEPLOYED = True
     settings.DEBUG = False
     settings.DEV_LOGIN = False
-    client.cookies[DEV_AS_COOKIE] = _signed_dev_cookie(reader.username)
+    client.cookies[dev_as_cookie()] = _signed_dev_cookie(reader.username)
     assert client.get("/api/dev/login").status_code == 404
     assert client.get("/api/v1/me").status_code == 401
 
@@ -83,7 +83,7 @@ def test_dev_login_lists_users_and_signs_in_a_reader_with_real_grants(
         content_type="application/json",
     )
     assert chosen.status_code == 200
-    assert DEV_AS_COOKIE in chosen.cookies
+    assert dev_as_cookie() in chosen.cookies
 
     me_response = client.get("/api/v1/me")
     assert me_response.status_code == 200
@@ -123,11 +123,11 @@ def test_stranger_via_dev_login_has_no_customer_access(enable_dev_login, client,
 
 
 def test_tampered_and_unknown_dev_cookies_answer_401(enable_dev_login, client, audit_lines):
-    client.cookies[DEV_AS_COOKIE] = "tampered:value"
+    client.cookies[dev_as_cookie()] = "tampered:value"
     assert client.get("/api/v1/me").status_code == 401
     assert [line["reason"] for line in audit_lines()] == ["invalid_dev_cookie"]
 
-    client.cookies[DEV_AS_COOKIE] = _signed_dev_cookie("no-such-user")
+    client.cookies[dev_as_cookie()] = _signed_dev_cookie("no-such-user")
     assert client.get("/api/v1/me").status_code == 401
     assert [line["reason"] for line in audit_lines()] == ["invalid_dev_cookie", "unknown_dev_user"]
 
@@ -309,7 +309,7 @@ def test_production_logout_does_not_set_dev_marker_cookie_and_ignores_dev_login_
     client.force_login(reader)
     logout_response = client.post("/api/v1/logout")
     assert logout_response.status_code == 200
-    assert "app_dev_logged_out" not in logout_response.cookies
+    assert dev_logged_out_cookie() not in logout_response.cookies
     assert client.get("/api/v1/me").status_code == 401
 
 
@@ -372,7 +372,7 @@ def test_dev_post_routes_enforce_csrf_with_no_state_change(enable_dev_login, rea
     assert choose_no_csrf.status_code == 403
     assert choose_no_csrf.json() == {"detail": "CSRF verification failed."}
     assert "Allow" not in choose_no_csrf
-    assert DEV_AS_COOKIE not in choose_no_csrf.cookies
+    assert dev_as_cookie() not in choose_no_csrf.cookies
     assert csrf_client.get("/api/v1/me").status_code == 401
 
     listing = csrf_client.get("/api/dev/login")

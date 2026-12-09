@@ -16,5 +16,6 @@ os.environ.setdefault("DEV_LOGIN_AS", "")
 os.environ.setdefault("K_SERVICE", "")
 os.environ.setdefault("SECURE_SSL_REDIRECT", "false")
 os.environ.setdefault("TRUST_FORWARDED_PROTO", "false")
+os.environ.setdefault("SESSION_COOKIE_NAME", "sessionid")
 
 from config.settings import *  # noqa: E402, F403

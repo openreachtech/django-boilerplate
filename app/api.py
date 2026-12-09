@@ -20,6 +20,7 @@ from app.auth import (
     dev_as_cookie,
     dev_logged_out_cookie,
     dev_login_allowed,
+    forget_dev_sign_out,
     may_write,
     scope,
 )
@@ -184,7 +185,7 @@ def login_view(request: HttpRequest) -> JsonResponse:
     response = JsonResponse(_me_payload(principal), json_dumps_params={"ensure_ascii": False})
     if dev_login_allowed():
         response.delete_cookie(dev_as_cookie())
-        response.delete_cookie(dev_logged_out_cookie())
+        forget_dev_sign_out(response)
     return response
 
 

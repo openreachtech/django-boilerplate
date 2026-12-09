@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.signing import BadSignature
-from django.http import HttpRequest, JsonResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 
 from app import audit
 from app.models import Membership
@@ -15,6 +15,7 @@ CUSTOMER_HEADER = "X-Customer-Id"
 CUSTOMER_ID_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
 MAX_CUSTOMER_ID = 9_223_372_036_854_775_807
 DEV_AS_SALT = "app-dev-login"
+LEGACY_DEV_LOGGED_OUT_COOKIE = "app_dev_logged_out"
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,20 @@ def dev_as_cookie() -> str:
 def dev_logged_out_cookie() -> str:
     """Name the development signed-out marker cookie after this stack's session cookie."""
     return f"{settings.SESSION_COOKIE_NAME}_dev_logged_out"
+
+
+def signed_out_of_dev_login(request: HttpRequest) -> bool:
+    """Answer whether the browser carries a signed-out marker, under its current or earlier name."""
+    return bool(
+        request.COOKIES.get(dev_logged_out_cookie())
+        or request.COOKIES.get(LEGACY_DEV_LOGGED_OUT_COOKIE)
+    )
+
+
+def forget_dev_sign_out(response: HttpResponse) -> None:
+    """Delete the signed-out marker under its current and earlier names."""
+    response.delete_cookie(dev_logged_out_cookie())
+    response.delete_cookie(LEGACY_DEV_LOGGED_OUT_COOKIE)
 
 
 def dev_login_allowed() -> bool:
@@ -69,7 +84,7 @@ def authenticate(request: HttpRequest) -> tuple[Principal | None, JsonResponse |
     if user.is_authenticated:
         return Principal(user_id=user.pk, username=user.get_username(), email=user.email), None
 
-    if dev_login_allowed() and not request.COOKIES.get(dev_logged_out_cookie()):
+    if dev_login_allowed() and not signed_out_of_dev_login(request):
         default_username = settings.DEV_LOGIN_AS.strip()
         if default_username:
             return _resolve_dev_user(request, default_username)

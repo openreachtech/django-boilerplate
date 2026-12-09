@@ -7,7 +7,13 @@ from django.contrib.auth import logout as end_session
 from django.http import HttpRequest, JsonResponse
 from django.views.decorators.csrf import ensure_csrf_cookie
 
-from app.auth import DEV_AS_SALT, dev_as_cookie, dev_logged_out_cookie, dev_login_allowed
+from app.auth import (
+    DEV_AS_SALT,
+    dev_as_cookie,
+    dev_logged_out_cookie,
+    dev_login_allowed,
+    forget_dev_sign_out,
+)
 from app.methods import require_get, require_post
 
 
@@ -71,7 +77,7 @@ def choose(request: HttpRequest) -> JsonResponse:
         httponly=True,
         samesite="Lax",
     )
-    response.delete_cookie(dev_logged_out_cookie())
+    forget_dev_sign_out(response)
     return response
 
 

@@ -5,6 +5,7 @@ Protects:
 - choosing a user sets a signed cookie and uses real DB memberships
 - tampered cookies and unknown users answer 401
 - the development logout ends the Django session too, so no password user is handed back
+- the development cookie names start with SESSION_COOKIE_NAME, so two local stacks keep apart
 - dev routes answer unaccepted methods with JSON 405 before CSRF and enforce CSRF on accepted POSTs
 - DEV_LOGIN_AS resolves the user and emits a WARNING auth.dev_login audit line
 """
@@ -178,6 +179,39 @@ def test_dev_logout_ends_the_password_session_too(enable_dev_login, client, read
 
     assert Session.objects.count() == 0
     assert client.get("/api/v1/me").status_code == 401
+
+
+def test_two_session_cookie_names_keep_two_local_stacks_apart(
+    enable_dev_login, client, reader, writer, settings
+):
+    def me_as(session_cookie_name):
+        settings.SESSION_COOKIE_NAME = session_cookie_name
+        response = client.get("/api/v1/me")
+        return response.json()["user"]["username"] if response.status_code == 200 else None
+
+    settings.SESSION_COOKIE_NAME = "sessionid"
+    login_response = client.post(
+        "/api/v1/login",
+        data=json.dumps({"username": "writer", "password": "writer-test-password"}),
+        content_type="application/json",
+    )
+    assert login_response.status_code == 200
+    assert me_as("acceptance_sessionid") is None
+
+    chosen = client.post(
+        "/api/dev/login/choose",
+        data=json.dumps({"username": "reader"}),
+        content_type="application/json",
+    )
+    assert "acceptance_sessionid_dev_as" in chosen.cookies
+    assert me_as("acceptance_sessionid") == "reader"
+    assert me_as("sessionid") == "writer"
+
+    settings.SESSION_COOKIE_NAME = "acceptance_sessionid"
+    logged_out = client.post("/api/dev/logout")
+    assert "acceptance_sessionid_dev_logged_out" in logged_out.cookies
+    assert me_as("acceptance_sessionid") is None
+    assert me_as("sessionid") == "writer"
 
 
 @pytest.mark.parametrize(

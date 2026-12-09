@@ -9,6 +9,7 @@ Protects:
 - an empty DJANGO_SECRET_KEY fails when config.settings is imported with DEBUG off
 - .env is read locally and never when K_SERVICE is set
 - X-Forwarded-Proto is trusted only under TRUST_FORWARDED_PROTO, never by being deployed
+- SESSION_COOKIE_NAME is read from the environment
 """
 
 import json
@@ -250,3 +251,11 @@ def test_a_deployment_trusts_no_forwarded_scheme_unless_opted_in():
 
 def test_the_test_settings_trust_no_forwarded_scheme(settings):
     assert settings.SECURE_PROXY_SSL_HEADER is None
+
+
+def test_the_session_cookie_name_comes_from_the_environment():
+    assert _deployed_setting("SESSION_COOKIE_NAME", SESSION_COOKIE_NAME=None) == "sessionid"
+    assert (
+        _deployed_setting("SESSION_COOKIE_NAME", SESSION_COOKIE_NAME="acceptance_sessionid")
+        == "acceptance_sessionid"
+    )

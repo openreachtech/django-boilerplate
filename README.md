@@ -60,12 +60,14 @@ Failed sign-ins are counted in the database, so every copy of the service shares
 
 Django accepts a write whose `Origin` matches the scheme and host the request reached it with, and `CSRF_TRUSTED_ORIGINS` lists every other origin the browser shows. A proxy that ends TLS hands Django plain HTTP, so a sign-in from `https://app.example.com` gets 403 until one of these holds:
 
-- `TRUST_FORWARDED_PROTO=true`, which sets `SECURE_PROXY_SSL_HEADER` to `X-Forwarded-Proto: https`, and has Gunicorn (`config/gunicorn.py`) trust that one header too. With the flag off, Gunicorn trusts no forwarded scheme header either. Turn it on only where the proxy overwrites `X-Forwarded-Proto` on every request and drops any copy the client sent, and record that in the deployment's documentation, because a client-set header that reaches Django marks plain HTTP as secure. It defaults to `false`, and being deployed (`K_SERVICE` set) does not turn it on.
+- `TRUST_FORWARDED_PROTO=true`, which sets `SECURE_PROXY_SSL_HEADER` to `X-Forwarded-Proto: https`, and has Gunicorn (`config/gunicorn.py`) trust that one header too. With the flag off, Gunicorn trusts no forwarded scheme header either. Gunicorn reads the flag from the environment the process is started with, never from the `.env` file Django loads locally, so export it there. Turn it on only where the proxy overwrites `X-Forwarded-Proto` on every request and drops any copy the client sent, and record that in the deployment's documentation, because a client-set header that reaches Django marks plain HTTP as secure. It defaults to `false`, and being deployed (`K_SERVICE` set) does not turn it on.
 - `CSRF_TRUSTED_ORIGINS` lists the public origin, such as `https://app.example.com` (never a wildcard). Django then still sees plain HTTP and sends no `Strict-Transport-Security`, so the proxy sends that header itself.
 
 When `DEBUG=true`, `DEV_LOGIN=true`, and `K_SERVICE` is unset, `/api/dev/login`, `/api/dev/login/choose`, and `/api/dev/logout` are also mounted for local role switching. `/api/dev/logout` signs the browser out entirely, ending any Django session as well as the development identity.
 
 `SESSION_COOKIE_NAME` names the session cookie (default `sessionid`), and the development cookies take their names from it (`<name>_dev_as` and `<name>_dev_logged_out`). A browser keeps cookies per host and ignores the port, so a second local stack on `127.0.0.1`, such as an acceptance stack, sets its own name (for example `SESSION_COOKIE_NAME=acceptance_sessionid`) to keep its sign-in apart from development's.
+
+After upgrading from a build that named the development cookies `app_dev_as` and `app_dev_logged_out`, clear those cookies in the browser, or sign out once, because the new names no longer read them.
 
 ## Layout
 

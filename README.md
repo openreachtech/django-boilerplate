@@ -67,7 +67,7 @@ When `DEBUG=true`, `DEV_LOGIN=true`, and `K_SERVICE` is unset, `/api/dev/login`,
 
 `SESSION_COOKIE_NAME` names the session cookie (default `sessionid`), and the development cookies take their names from it (`<name>_dev_as` and `<name>_dev_logged_out`). A browser keeps cookies per host and ignores the port, so a second local stack on `127.0.0.1`, such as an acceptance stack, sets its own name (for example `SESSION_COOKIE_NAME=acceptance_sessionid`) to keep its sign-in apart from development's.
 
-After upgrading from a build that named the development cookies `app_dev_as` and `app_dev_logged_out`, clear those cookies in the browser, or sign out once, because the new names no longer read them.
+After upgrading from a build that named the development cookies `app_dev_as` and `app_dev_logged_out`, the new names no longer read them. To stay signed out, sign out once on the upgraded stack (`POST /api/dev/logout`). Clearing the old cookies alone is not enough when `DEV_LOGIN_AS` is set, because the default identity then applies again.
 
 ## Layout
 

@@ -1,5 +1,7 @@
 import os
 
+import environ
+
 bind = f"0.0.0.0:{os.environ.get('PORT', '8000')}"
 worker_class = "gthread"
 workers = 1
@@ -9,6 +11,12 @@ timeout = 30
 accesslog = "-"
 access_log_format = "%(m)s %(U)s %(s)s %(L)ss"
 errorlog = "-"
+# Gunicorn's default marks HTTPS from three headers sent via 127.0.0.1, before Django's flag.
+secure_scheme_headers = (
+    {"X-FORWARDED-PROTO": "https"}
+    if environ.Env().bool("TRUST_FORWARDED_PROTO", default=False)
+    else {}
+)
 
 logconfig_dict = {
     "version": 1,

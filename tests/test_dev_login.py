@@ -185,34 +185,43 @@ def test_dev_logout_ends_the_password_session_too(enable_dev_login, client, read
 def test_two_session_cookie_names_keep_two_local_stacks_apart(
     enable_dev_login, client, reader, writer, settings
 ):
-    def me_as(session_cookie_name):
-        settings.SESSION_COOKIE_NAME = session_cookie_name
-        response = client.get("/api/v1/me")
-        return response.json()["user"]["username"] if response.status_code == 200 else None
+    settings.DEV_LOGIN_AS = reader.username
 
-    settings.SESSION_COOKIE_NAME = "sessionid"
-    login_response = client.post(
+    def on(stack):
+        settings.SESSION_COOKIE_NAME = stack
+        return client
+
+    def me_on(stack):
+        response = on(stack).get("/api/v1/me")
+        if response.status_code != 200:
+            return response.status_code
+        return response.json()["user"]["username"]
+
+    signed_in = on("sessionid").post(
         "/api/v1/login",
         data=json.dumps({"username": "writer", "password": "writer-test-password"}),
         content_type="application/json",
     )
-    assert login_response.status_code == 200
-    assert me_as("acceptance_sessionid") is None
+    assert signed_in.status_code == 200
+    assert me_on("sessionid") == "writer"
+    assert me_on("acceptance_sessionid") == "reader"
 
-    chosen = client.post(
+    logged_out = on("acceptance_sessionid").post("/api/dev/logout")
+    assert "acceptance_sessionid_dev_logged_out" in logged_out.cookies
+    assert me_on("acceptance_sessionid") == 401
+    assert me_on("sessionid") == "writer"
+
+    chosen = on("acceptance_sessionid").post(
         "/api/dev/login/choose",
-        data=json.dumps({"username": "reader"}),
+        data=json.dumps({"username": "writer"}),
         content_type="application/json",
     )
     assert "acceptance_sessionid_dev_as" in chosen.cookies
-    assert me_as("acceptance_sessionid") == "reader"
-    assert me_as("sessionid") == "writer"
+    assert me_on("acceptance_sessionid") == "writer"
 
-    settings.SESSION_COOKIE_NAME = "acceptance_sessionid"
-    logged_out = client.post("/api/dev/logout")
-    assert "acceptance_sessionid_dev_logged_out" in logged_out.cookies
-    assert me_as("acceptance_sessionid") is None
-    assert me_as("sessionid") == "writer"
+    assert on("sessionid").post("/api/v1/logout").status_code == 200
+    assert me_on("sessionid") == 401
+    assert me_on("acceptance_sessionid") == "writer"
 
 
 def test_the_signed_out_marker_of_an_earlier_build_still_suppresses_dev_login_as(

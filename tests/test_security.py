@@ -56,6 +56,7 @@ def behind_tls_proxy(settings):
     settings.ALLOWED_HOSTS = [PUBLIC_HOST]
     settings.CSRF_TRUSTED_ORIGINS = []
     settings.SECURE_PROXY_SSL_HEADER = None
+    settings.SECURE_SSL_REDIRECT = False
     return settings
 
 

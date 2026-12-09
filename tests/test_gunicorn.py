@@ -83,8 +83,9 @@ def _scheme_headers_with(monkeypatch, flag):
 
 
 @pytest.fixture
-def reload_gunicorn_config_after():
+def reload_gunicorn_config_after(monkeypatch):
     yield
+    monkeypatch.undo()
     importlib.reload(gunicorn_config)
 
 

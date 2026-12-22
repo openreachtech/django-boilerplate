@@ -11,10 +11,12 @@ Protects:
 - X-Forwarded-Proto is trusted only under TRUST_FORWARDED_PROTO, never by being deployed
 - SESSION_COOKIE_NAME is read from the environment
 - the test settings keep their security flags whatever the shell exports
+- hora-cloud.yaml declares every setting of the backend a deployment may set
 """
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -272,3 +274,36 @@ def test_the_test_settings_keep_a_security_flag_off_whatever_the_shell_exports(n
         check=True,
     )
     assert out.stdout.strip().splitlines()[-1] == "False"
+
+
+SET_BY_HORA_CLOUD = {"K_SERVICE", "PGDATABASE", "PGHOST", "PGPASSWORD", "PGPORT", "PGUSER"}
+NOT_FOR_HORA_CLOUD = {
+    "DEBUG",
+    "DEV_LOGIN",
+    "DEV_LOGIN_AS",
+    "SECURE_SSL_REDIRECT",
+    "SERVED_STUB_ACTIONS",
+    "SESSION_COOKIE_NAME",
+}
+
+
+def _keys_under(section: str) -> set[str]:
+    lines = (ROOT / "hora-cloud.yaml").read_text().splitlines()
+    start = lines.index(f"{section}:") + 1
+    keys = set()
+    for line in lines[start:]:
+        if re.match(r"\S", line) and not line.startswith(("-", "#")):
+            break
+        key = re.match(r"""\s*-\s*["']?(\w+)""", line)
+        if key:
+            keys.add(key.group(1))
+    return keys
+
+
+def test_hora_cloud_yaml_declares_every_setting_of_the_backend_a_deployment_may_set():
+    source = (ROOT / "config/settings.py").read_text()
+    read = set(re.findall(r"""\benv(?:\.\w+)?\(\s*["'](\w+)["']""", source))
+    needed = read - SET_BY_HORA_CLOUD - NOT_FOR_HORA_CLOUD
+    secrets = {"DJANGO_SECRET_KEY"}
+    assert secrets <= _keys_under("secretKeys")
+    assert needed - secrets <= _keys_under("configKeys")

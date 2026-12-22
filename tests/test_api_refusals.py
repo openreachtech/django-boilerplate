@@ -4,6 +4,7 @@ Protects:
 - no login answers 401; missing or malformed account header answers 400
 - an account the caller may not use answers 403, identical to a non-existent account
 - malformed bodies, unknown actions, and wrong methods are refused
+- text holding a lone surrogate, which no answer could repeat, is refused
 - the account check runs before the body check
 """
 
@@ -97,6 +98,32 @@ def test_a_body_that_is_not_json_is_refused_with_400(client, reader, customer, p
     )
     assert response.status_code == 400
     assert response.json() == {"detail": "The body is not JSON."}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"action": "list_items", "arguments": {"\ud800": 1}},
+        {"action": "list_items", "arguments": {"limit": "\udfff"}},
+        {"action": "list_items", "arguments": {"limit": [{"deep": "a\ud800b"}]}},
+        {"action": "\ud800"},
+    ],
+)
+def test_text_holding_a_lone_surrogate_is_refused_with_400(client, reader, customer, body):
+    client.force_login(reader)
+    response = _post(client, body, **{"X-Customer-Id": str(customer.id)})
+    assert response.status_code == 400
+    assert response.json() == {"detail": "The body holds text that is not valid Unicode."}
+
+
+@pytest.mark.django_db
+def test_a_character_outside_the_basic_plane_is_no_lone_surrogate(client, reader, customer):
+    client.force_login(reader)
+    body = {"action": "list_items", "arguments": {"\U0001f600": 1}}
+    response = _post(client, body, **{"X-Customer-Id": str(customer.id)})
+    assert response.status_code == 200
+    assert response.json()["result"]["fields"] == {"\U0001f600": ["Unknown field."]}
 
 
 @pytest.mark.django_db

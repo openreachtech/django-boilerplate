@@ -276,6 +276,28 @@ def test_the_test_settings_keep_a_security_flag_off_whatever_the_shell_exports(n
     assert out.stdout.strip().splitlines()[-1] == "False"
 
 
+@pytest.mark.parametrize(
+    "exported",
+    [{"SERVED_STUB_ACTIONS": "list_items"}, {"DJANGO_SECRET_KEY": ""}],
+)
+def test_the_test_settings_start_with_the_development_values_of_the_shell(exported):
+    code = "import config.settings_test, django; django.setup()"
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "DJANGO_SETTINGS_MODULE": "config.settings_test",
+            "DEBUG": "true",
+            **exported,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 SET_BY_HORA_CLOUD = {"K_SERVICE", "PGDATABASE", "PGHOST", "PGPASSWORD", "PGPORT", "PGUSER"}
 NOT_FOR_HORA_CLOUD = {
     "DEBUG",

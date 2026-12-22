@@ -10,6 +10,7 @@ Protects:
 - .env is read locally and never when K_SERVICE is set
 - X-Forwarded-Proto is trusted only under TRUST_FORWARDED_PROTO, never by being deployed
 - SESSION_COOKIE_NAME is read from the environment
+- the test settings keep their security flags whatever the shell exports
 """
 
 import json
@@ -255,3 +256,19 @@ def test_the_session_cookie_name_comes_from_the_environment():
         _deployed_setting("SESSION_COOKIE_NAME", SESSION_COOKIE_NAME="acceptance_sessionid")
         == "acceptance_sessionid"
     )
+
+
+@pytest.mark.parametrize(
+    "name", ["DEBUG", "DEV_LOGIN", "SECURE_SSL_REDIRECT", "TRUST_FORWARDED_PROTO"]
+)
+def test_the_test_settings_keep_a_security_flag_off_whatever_the_shell_exports(name):
+    code = f"import config.settings_test as s; print(s.{name})"
+    out = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code],
+        cwd=ROOT,
+        env={**os.environ, name: "true"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert out.stdout.strip().splitlines()[-1] == "False"

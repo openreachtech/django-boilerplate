@@ -14,6 +14,15 @@ class BackendAppConfig(AppConfig):
 
         if settings.DEPLOYED and settings.DEBUG:
             stop("DEBUG cannot be true when deployed.")
+        database = settings.DATABASES["default"]
+        for name, key in (
+            ("PGHOST", "HOST"),
+            ("PGDATABASE", "NAME"),
+            ("PGUSER", "USER"),
+            ("PGPASSWORD", "PASSWORD"),
+        ):
+            if settings.DEPLOYED and not database[key]:
+                stop(f"{name} is not set. A deployment needs its database settings.")
         if settings.DEV_LOGIN and (settings.DEPLOYED or not settings.DEBUG):
             stop("DEV_LOGIN is usable only with DEBUG on a local machine.")
         if "*" in settings.ALLOWED_HOSTS:

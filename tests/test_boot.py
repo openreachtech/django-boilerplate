@@ -6,14 +6,20 @@ Protects:
 - a wildcard in ALLOWED_HOSTS and a negative DATABASE_POOL_MAX are refused
 - a sign-in limit or window below one is refused
 - a negative SIGN_IN_TRUSTED_PROXY_HOPS is refused, and a deployment trusts one hop by default
+- a deployment without PGHOST, PGDATABASE, PGUSER or PGPASSWORD is refused, a local run is not
 - an empty DJANGO_SECRET_KEY fails when config.settings is imported with DEBUG off
+- a secret key and a database password that start with $ are read as they are
 - .env is read locally and never when K_SERVICE is set
 - X-Forwarded-Proto is trusted only under TRUST_FORWARDED_PROTO, never by being deployed
 - SESSION_COOKIE_NAME is read from the environment
+- the test settings keep their security flags whatever the shell exports
+- hora-cloud.yaml declares every setting of the backend a deployment may set
+- .env.example lists every setting config/settings.py reads
 """
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -156,6 +162,55 @@ def test_an_empty_secret_key_is_refused_at_settings_import_without_debug():
     assert "DJANGO_SECRET_KEY" in result.stderr
 
 
+DATABASE_NAMES = ["PGHOST", "PGDATABASE", "PGUSER", "PGPASSWORD"]
+
+
+def _start_with(k_service: str, database: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    code = (
+        "import environ, unittest.mock as m;"
+        "m.patch.object(environ.Env, 'read_env').start();"
+        "import django; django.setup()"
+    )
+    inherited = {key: value for key, value in os.environ.items() if not key.startswith("PG")}
+    return subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code],
+        cwd=ROOT,
+        env={
+            **inherited,
+            "DJANGO_SETTINGS_MODULE": "config.settings",
+            "K_SERVICE": k_service,
+            "DEBUG": "false",
+            "DJANGO_SECRET_KEY": "test-key-" + "0123456789abcdef" * 4,
+            **database,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("missing", DATABASE_NAMES)
+@pytest.mark.parametrize("value", [None, ""], ids=["unset", "empty"])
+def test_a_deployment_without_a_database_setting_is_refused(missing, value):
+    database = {name: "given" for name in DATABASE_NAMES if name != missing}
+    if value is not None:
+        database[missing] = value
+    result = _start_with("api-svc", database)
+    assert result.returncode != 0
+    assert "ImproperlyConfigured" in result.stderr
+    assert missing in result.stderr.strip().splitlines()[-1]
+
+
+def test_a_deployment_with_its_database_settings_starts():
+    result = _start_with("api-svc", {name: "given" for name in DATABASE_NAMES})
+    assert result.returncode == 0, result.stderr
+
+
+def test_a_local_run_starts_without_database_settings():
+    result = _start_with("", {})
+    assert result.returncode == 0, result.stderr
+
+
 def test_dotenv_is_read_on_a_local_machine():
     assert _dotenv_was_read("") == "True"
 
@@ -240,6 +295,12 @@ def _deployed_setting(name: str, **overrides: str | None):
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
+def test_a_secret_that_starts_with_a_dollar_sign_is_read_as_it_is():
+    secret = "$ecret-" + "0123456789abcdef" * 4
+    assert _deployed_setting("SECRET_KEY", DJANGO_SECRET_KEY=secret) == secret
+    assert _deployed_setting("DATABASES", PGPASSWORD=secret)["default"]["PASSWORD"] == secret
+
+
 def test_a_deployment_trusts_no_forwarded_scheme_unless_opted_in():
     assert _deployed_setting("SECURE_PROXY_SSL_HEADER", TRUST_FORWARDED_PROTO=None) is None
     assert _deployed_setting("SECURE_PROXY_SSL_HEADER", TRUST_FORWARDED_PROTO="false") is None
@@ -255,3 +316,83 @@ def test_the_session_cookie_name_comes_from_the_environment():
         _deployed_setting("SESSION_COOKIE_NAME", SESSION_COOKIE_NAME="acceptance_sessionid")
         == "acceptance_sessionid"
     )
+
+
+@pytest.mark.parametrize(
+    "name", ["DEBUG", "DEV_LOGIN", "SECURE_SSL_REDIRECT", "TRUST_FORWARDED_PROTO"]
+)
+def test_the_test_settings_keep_a_security_flag_off_whatever_the_shell_exports(name):
+    code = f"import config.settings_test as s; print(s.{name})"
+    out = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code],
+        cwd=ROOT,
+        env={**os.environ, name: "true"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert out.stdout.strip().splitlines()[-1] == "False"
+
+
+@pytest.mark.parametrize(
+    "exported",
+    [{"SERVED_STUB_ACTIONS": "list_items"}, {"DJANGO_SECRET_KEY": ""}],
+)
+def test_the_test_settings_start_with_the_development_values_of_the_shell(exported):
+    code = "import config.settings_test, django; django.setup()"
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "DJANGO_SETTINGS_MODULE": "config.settings_test",
+            "DEBUG": "true",
+            **exported,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+SET_BY_HORA_CLOUD = {"K_SERVICE", "PGDATABASE", "PGHOST", "PGPASSWORD", "PGPORT", "PGUSER"}
+NOT_FOR_HORA_CLOUD = {
+    "DEBUG",
+    "DEV_LOGIN",
+    "DEV_LOGIN_AS",
+    "SECURE_SSL_REDIRECT",
+    "SERVED_STUB_ACTIONS",
+    "SESSION_COOKIE_NAME",
+}
+
+
+def _keys_under(section: str) -> set[str]:
+    lines = (ROOT / "hora-cloud.yaml").read_text().splitlines()
+    start = lines.index(f"{section}:") + 1
+    keys = set()
+    for line in lines[start:]:
+        if re.match(r"\S", line) and not line.startswith(("-", "#")):
+            break
+        key = re.match(r"""\s*-\s*["']?(\w+)""", line)
+        if key:
+            keys.add(key.group(1))
+    return keys
+
+
+def _settings_read() -> set[str]:
+    source = (ROOT / "config/settings.py").read_text()
+    return set(re.findall(r"""\b(?:env(?:\.\w+)?|_secret)\(\s*["'](\w+)["']""", source))
+
+
+def test_the_example_env_file_lists_every_setting_the_app_reads():
+    lines = (ROOT / ".env.example").read_text().splitlines()
+    listed = {line.split("=", 1)[0] for line in lines if re.match(r"[A-Z_]\w*=", line)}
+    assert listed == _settings_read()
+
+
+def test_hora_cloud_yaml_declares_every_setting_of_the_backend_a_deployment_may_set():
+    needed = _settings_read() - SET_BY_HORA_CLOUD - NOT_FOR_HORA_CLOUD
+    secrets = {"DJANGO_SECRET_KEY"}
+    assert secrets <= _keys_under("secretKeys")
+    assert needed - secrets <= _keys_under("configKeys")

@@ -68,6 +68,16 @@ def owner_refused(request: HttpRequest, principal: Principal, attempted_owner: s
     )
 
 
+def owner_header_refused(request: HttpRequest, principal: Principal, reason: str) -> None:
+    record(
+        "owner.refused",
+        severity="WARNING",
+        reason=reason,
+        code="bad_request",
+        **_common(request, principal),
+    )
+
+
 def action_refused(request: HttpRequest, principal: Principal, action: str) -> None:
     record(
         "action.refused",

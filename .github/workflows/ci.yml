@@ -27,12 +27,13 @@ jobs:
       PGDATABASE: app
       PGUSER: app
       PGPASSWORD: app
+      UV_FROZEN: '1'
 
     services:
       postgres:
         image: postgres:16
         ports:
-          - 5432:5432
+          - 127.0.0.1:5432:5432
         env:
           POSTGRES_USER: app
           POSTGRES_PASSWORD: app

@@ -41,6 +41,7 @@ ALL_ACTIONS: frozenset[str] = frozenset(ACTIONS) | frozenset(STUB_ACTIONS)
 
 
 def csrf_failure(request: HttpRequest, reason: str = "") -> JsonResponse:
+    audit.auth_refused(request, "csrf_failed", code="forbidden")
     return JsonResponse({"detail": "CSRF verification failed."}, status=403)
 
 

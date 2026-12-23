@@ -246,8 +246,12 @@ def test_dev_login_choose_refuses_invalid_utf8_json_body(enable_dev_login, clien
             '{"username": ' + "9" * 4301 + "}",
             "The body holds a number or a nesting too large to read.",
         ),
+        (
+            '{"username": ' + "[" * 100_000 + "]" * 100_000 + "}",
+            "The body holds a number or a nesting too large to read.",
+        ),
     ],
-    ids=["lone surrogate", "number"],
+    ids=["lone surrogate", "number", "nesting"],
 )
 def test_dev_login_choose_refuses_the_bodies_the_api_refuses(
     enable_dev_login, client, payload, detail

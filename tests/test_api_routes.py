@@ -189,6 +189,18 @@ def test_login_refuses_request_without_csrf_token(reader):
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "value", ["9" * 4301, "[" * 100_000 + "]" * 100_000], ids=["number", "nesting"]
+)
+def test_login_refuses_json_too_large_to_read(client, value):
+    response = client.post(
+        "/api/v1/login", data='{"username": ' + value + "}", content_type="application/json"
+    )
+    assert response.status_code == 400
+    assert response.json() == {"detail": "The body holds a number or a nesting too large to read."}
+
+
+@pytest.mark.django_db
 def test_login_refuses_bad_json_and_invalid_fields(client):
     utf16_body = json.dumps({"username": "reader", "password": "x"}).encode("utf-16")
     utf32_body = json.dumps({"username": "reader", "password": "x"}).encode("utf-32")

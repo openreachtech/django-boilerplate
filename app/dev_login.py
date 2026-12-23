@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import json
-
 from django.contrib.auth import get_user_model
 from django.contrib.auth import logout as end_session
 from django.http import HttpRequest, JsonResponse
 from django.views.decorators.csrf import ensure_csrf_cookie
 
 from app.auth import DEV_AS_SALT, dev_as_cookie, dev_logged_out_cookie, dev_login_allowed
+from app.json_body import load_json_body
 from app.methods import require_get, require_post
 
 
@@ -46,10 +45,9 @@ def choose(request: HttpRequest) -> JsonResponse:
     if not dev_login_allowed():
         return JsonResponse({"detail": "Not found."}, status=404)
     if request.content_type == "application/json":
-        try:
-            body = json.loads((request.body or b"{}").decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            return JsonResponse({"detail": "The body is not JSON."}, status=400)
+        body, err = load_json_body(request)
+        if err:
+            return err
         if not isinstance(body, dict):
             return JsonResponse({"detail": "Send an object."}, status=400)
         username = str(body.get("username", "")).strip()

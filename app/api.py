@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import time
 from typing import Any
 
@@ -24,6 +23,7 @@ from app.auth import (
     scope,
 )
 from app.contracts import HealthzResponse, LogoutResponse, MeResponse
+from app.json_body import load_json_body
 from app.methods import require_get, require_post
 from app.models import Membership
 
@@ -44,29 +44,8 @@ def csrf_failure(request: HttpRequest, reason: str = "") -> JsonResponse:
     return JsonResponse({"detail": "CSRF verification failed."}, status=403)
 
 
-def _holds_lone_surrogate(body: Any) -> bool:
-    try:
-        json.dumps(body, ensure_ascii=False).encode("utf-8")
-    except UnicodeEncodeError:
-        return True
-    return False
-
-
-def _load_json_body(request: HttpRequest) -> tuple[Any, JsonResponse | None]:
-    try:
-        text = (request.body or b"{}").decode("utf-8")
-        body = json.loads(text)
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return None, JsonResponse({"detail": "The body is not JSON."}, status=400)
-    if _holds_lone_surrogate(body):
-        return None, JsonResponse(
-            {"detail": "The body holds text that is not valid Unicode."}, status=400
-        )
-    return body, None
-
-
 def _body(request: HttpRequest) -> tuple[dict[str, Any] | None, JsonResponse | None]:
-    body, err = _load_json_body(request)
+    body, err = load_json_body(request)
     if err:
         return None, err
     if not isinstance(body, dict) or not isinstance(body.get("action"), str):
@@ -163,7 +142,7 @@ def me(request: HttpRequest) -> JsonResponse:
 
 @require_post
 def login_view(request: HttpRequest) -> JsonResponse:
-    body, err = _load_json_body(request)
+    body, err = load_json_body(request)
     if err:
         return err
     serializer = LoginArgumentsSerializer(data=body)

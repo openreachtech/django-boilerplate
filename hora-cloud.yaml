@@ -27,6 +27,9 @@ secretKeys:
   - DJANGO_SECRET_KEY
 projectJobs: []
 projectSchedules: []
+migration:
+  serviceKey: api
+  command: python manage.py migrate
 deploymentChecks:
   - serviceKey: web
     method: GET

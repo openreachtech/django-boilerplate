@@ -30,7 +30,7 @@ if not SECRET_KEY:
             "DJANGO_SECRET_KEY is not set. Put the key from the secret store there."
         )
 
-ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["127.0.0.1", "localhost"])
+ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=[] if DEPLOYED else ["127.0.0.1", "localhost"])
 _csrf_trusted_origins = env.list("CSRF_TRUSTED_ORIGINS", default=[])
 CSRF_TRUSTED_ORIGINS = (
     _csrf_trusted_origins
@@ -100,6 +100,8 @@ LANGUAGE_CODE = "en-us"
 TIME_ZONE = "UTC"
 USE_I18N = True
 USE_TZ = True
+
+FILE_UPLOAD_HANDLERS = ["app.uploads.DropUploadHandler"]
 
 X_FRAME_OPTIONS = "DENY"
 SECURE_REFERRER_POLICY = "same-origin"

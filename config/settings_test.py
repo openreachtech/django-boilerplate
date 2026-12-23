@@ -13,7 +13,7 @@ os.environ.setdefault("DATABASE_POOL_MAX", "5")
 os.environ["SERVED_STUB_ACTIONS"] = ""
 os.environ["DEV_LOGIN"] = "false"
 os.environ.setdefault("DEV_LOGIN_AS", "")
-os.environ.setdefault("K_SERVICE", "")
+os.environ["K_SERVICE"] = ""
 os.environ["SECURE_SSL_REDIRECT"] = "false"
 os.environ["TRUST_FORWARDED_PROTO"] = "false"
 os.environ.setdefault("SESSION_COOKIE_NAME", "sessionid")

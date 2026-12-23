@@ -65,6 +65,8 @@ Django accepts a write whose `Origin` matches the scheme and host the request re
 
 A deployment (`K_SERVICE` set) refuses to start while `PGHOST`, `PGDATABASE`, `PGUSER` or `PGPASSWORD` is missing. Hora Cloud hands all four to every service. A local run falls back to the database of `compose.yaml`, except for its port and password.
 
+The app takes no file upload. `app/uploads.py` drops every file of a form, because the CSRF check reads the form of a caller nobody knows yet.
+
 When `DEBUG=true`, `DEV_LOGIN=true`, and `K_SERVICE` is unset, `/api/dev/login`, `/api/dev/login/choose`, and `/api/dev/logout` are also mounted for local role switching. `/api/dev/logout` signs the browser out entirely, ending any Django session as well as the development identity.
 
 `SESSION_COOKIE_NAME` names the session cookie (default `sessionid`), and the development cookies take their names from it (`<name>_dev_as` and `<name>_dev_logged_out`). A browser keeps cookies per host and ignores the port, so a second local stack on `127.0.0.1`, such as an acceptance stack, sets its own name (for example `SESSION_COOKIE_NAME=acceptance_sessionid`) to keep its sign-in apart from development's.

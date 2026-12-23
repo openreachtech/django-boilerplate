@@ -8,6 +8,7 @@ Protects:
 - a negative SIGN_IN_TRUSTED_PROXY_HOPS is refused, and a deployment trusts one hop by default
 - a deployment without PGHOST, PGDATABASE, PGUSER or PGPASSWORD is refused, a local run is not
 - an empty DJANGO_SECRET_KEY fails when config.settings is imported with DEBUG off
+- a secret key and a database password that start with $ are read as they are
 - .env is read locally and never when K_SERVICE is set
 - X-Forwarded-Proto is trusted only under TRUST_FORWARDED_PROTO, never by being deployed
 - SESSION_COOKIE_NAME is read from the environment
@@ -294,6 +295,12 @@ def _deployed_setting(name: str, **overrides: str | None):
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
+def test_a_secret_that_starts_with_a_dollar_sign_is_read_as_it_is():
+    secret = "$ecret-" + "0123456789abcdef" * 4
+    assert _deployed_setting("SECRET_KEY", DJANGO_SECRET_KEY=secret) == secret
+    assert _deployed_setting("DATABASES", PGPASSWORD=secret)["default"]["PASSWORD"] == secret
+
+
 def test_a_deployment_trusts_no_forwarded_scheme_unless_opted_in():
     assert _deployed_setting("SECURE_PROXY_SSL_HEADER", TRUST_FORWARDED_PROTO=None) is None
     assert _deployed_setting("SECURE_PROXY_SSL_HEADER", TRUST_FORWARDED_PROTO="false") is None
@@ -375,7 +382,7 @@ def _keys_under(section: str) -> set[str]:
 
 def _settings_read() -> set[str]:
     source = (ROOT / "config/settings.py").read_text()
-    return set(re.findall(r"""\benv(?:\.\w+)?\(\s*["'](\w+)["']""", source))
+    return set(re.findall(r"""\b(?:env(?:\.\w+)?|_secret)\(\s*["'](\w+)["']""", source))
 
 
 def test_the_example_env_file_lists_every_setting_the_app_reads():

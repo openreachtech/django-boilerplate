@@ -5,6 +5,7 @@ Protects:
 - write_action keeps only allow-listed target keys
 - a failure inside record is logged once and never raised
 - auth.refused and owner.refused leave one line without the session id
+- a missing or malformed account header leaves one owner.refused line without its text
 """
 
 import json
@@ -97,3 +98,27 @@ def test_an_account_not_granted_leaves_one_owner_refused_line(
     assert [line["event"] for line in lines] == ["owner.refused"]
     assert lines[0]["attempted_owner"] == str(other_customer.id)
     assert client.cookies[settings.SESSION_COOKIE_NAME].value not in caplog.text
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("headers", "reason"),
+    [
+        ({}, "missing_header"),
+        ({"X-Customer-Id": "  "}, "missing_header"),
+        ({"X-Customer-Id": "HEADER_MARKER"}, "malformed_header"),
+        ({"X-Customer-Id": "9" * 20}, "malformed_header"),
+    ],
+)
+def test_an_unusable_account_header_leaves_one_owner_refused_line(
+    client, reader, audit_lines, caplog, headers, reason
+):
+    client.force_login(reader)
+    response = client.post("/api/v1/call", headers=headers)
+    assert response.status_code == 400
+    lines = audit_lines()
+    assert [line["event"] for line in lines] == ["owner.refused"]
+    assert lines[0]["reason"] == reason
+    assert lines[0]["code"] == "bad_request"
+    assert lines[0]["user"] == "reader"
+    assert "HEADER_MARKER" not in caplog.text

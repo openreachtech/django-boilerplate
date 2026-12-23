@@ -4,16 +4,23 @@ Protects:
 - responses carry X-Frame-Options, Content-Security-Policy, and related security headers
 - sessions use the database backend and CSRF_COOKIE_HTTPONLY is False
 - manage.py check --deploy passes with production-like settings
+- a file sent to a route is neither written to the disk nor read into the memory
 - behind a proxy that ends TLS, a sign-in from the public origin needs the trusted forwarded scheme
   or the origin in CSRF_TRUSTED_ORIGINS, and a forwarded scheme nobody trusts is ignored
 """
 
 import json
+from io import BytesIO
 
 import pytest
 from django.contrib.sessions.models import Session
+from django.core.files import uploadhandler
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.test import Client
+from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
+
+UPLOAD_BYTES = 4 * 1024 * 1024
 
 
 def test_pages_cannot_be_framed(client):
@@ -43,6 +50,48 @@ def test_deploy_check_passes_with_production_like_settings(settings):
     settings.DEBUG = False
     settings.SECRET_KEY = "deploy-test-key-" + "0123456789abcdef" * 3  # noqa: S105
     call_command("check", "--deploy", "--fail-level", "WARNING")
+
+
+@pytest.mark.parametrize("path", ["/api/v1/login", "/api/v1/logout", "/api/v1/call"])
+def test_a_refused_upload_reaches_neither_the_disk_nor_the_memory(monkeypatch, path):
+    written = []
+
+    class RecordedFile(uploadhandler.TemporaryUploadedFile):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            written.append(self.name)
+
+    class CountedBody(BytesIO):
+        taken = 0
+        largest_read = 0
+
+        def read(self, *args):
+            data = super().read(*args)
+            self.taken += len(data)
+            self.largest_read = max(self.largest_read, len(data))
+            return data
+
+    monkeypatch.setattr(uploadhandler, "TemporaryUploadedFile", RecordedFile)
+    upload = SimpleUploadedFile("large.bin", b"0" * UPLOAD_BYTES)
+    payload = encode_multipart(BOUNDARY, {"file": upload})
+    body = CountedBody(payload)
+    stranger = Client(enforce_csrf_checks=True)
+    stranger.cookies["csrftoken"] = "a" * 32
+
+    response = stranger.generic(
+        "POST",
+        path,
+        **{
+            "CONTENT_TYPE": MULTIPART_CONTENT,
+            "CONTENT_LENGTH": str(len(payload)),
+            "wsgi.input": body,
+        },
+    )
+
+    assert response.status_code == 403
+    assert written == []
+    assert body.taken == len(payload)
+    assert body.largest_read <= 64 * 1024
 
 
 PUBLIC_HOST = "app.example.com"

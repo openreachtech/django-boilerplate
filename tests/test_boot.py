@@ -6,6 +6,7 @@ Protects:
 - a wildcard in ALLOWED_HOSTS and a negative DATABASE_POOL_MAX are refused
 - a sign-in limit or window below one is refused
 - a negative SIGN_IN_TRUSTED_PROXY_HOPS is refused, and a deployment trusts one hop by default
+- a deployment without PGHOST, PGDATABASE, PGUSER or PGPASSWORD is refused, a local run is not
 - an empty DJANGO_SECRET_KEY fails when config.settings is imported with DEBUG off
 - .env is read locally and never when K_SERVICE is set
 - X-Forwarded-Proto is trusted only under TRUST_FORWARDED_PROTO, never by being deployed
@@ -157,6 +158,55 @@ def test_an_empty_secret_key_is_refused_at_settings_import_without_debug():
     )
     assert result.returncode != 0
     assert "DJANGO_SECRET_KEY" in result.stderr
+
+
+DATABASE_NAMES = ["PGHOST", "PGDATABASE", "PGUSER", "PGPASSWORD"]
+
+
+def _start_with(k_service: str, database: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    code = (
+        "import environ, unittest.mock as m;"
+        "m.patch.object(environ.Env, 'read_env').start();"
+        "import django; django.setup()"
+    )
+    inherited = {key: value for key, value in os.environ.items() if not key.startswith("PG")}
+    return subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code],
+        cwd=ROOT,
+        env={
+            **inherited,
+            "DJANGO_SETTINGS_MODULE": "config.settings",
+            "K_SERVICE": k_service,
+            "DEBUG": "false",
+            "DJANGO_SECRET_KEY": "test-key-" + "0123456789abcdef" * 4,
+            **database,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("missing", DATABASE_NAMES)
+@pytest.mark.parametrize("value", [None, ""], ids=["unset", "empty"])
+def test_a_deployment_without_a_database_setting_is_refused(missing, value):
+    database = {name: "given" for name in DATABASE_NAMES if name != missing}
+    if value is not None:
+        database[missing] = value
+    result = _start_with("api-svc", database)
+    assert result.returncode != 0
+    assert "ImproperlyConfigured" in result.stderr
+    assert missing in result.stderr.strip().splitlines()[-1]
+
+
+def test_a_deployment_with_its_database_settings_starts():
+    result = _start_with("api-svc", {name: "given" for name in DATABASE_NAMES})
+    assert result.returncode == 0, result.stderr
+
+
+def test_a_local_run_starts_without_database_settings():
+    result = _start_with("", {})
+    assert result.returncode == 0, result.stderr
 
 
 def test_dotenv_is_read_on_a_local_machine():
@@ -322,10 +372,13 @@ def _keys_under(section: str) -> set[str]:
     return keys
 
 
-def test_hora_cloud_yaml_declares_every_setting_of_the_backend_a_deployment_may_set():
+def _settings_read() -> set[str]:
     source = (ROOT / "config/settings.py").read_text()
-    read = set(re.findall(r"""\benv(?:\.\w+)?\(\s*["'](\w+)["']""", source))
-    needed = read - SET_BY_HORA_CLOUD - NOT_FOR_HORA_CLOUD
+    return set(re.findall(r"""\benv(?:\.\w+)?\(\s*["'](\w+)["']""", source))
+
+
+def test_hora_cloud_yaml_declares_every_setting_of_the_backend_a_deployment_may_set():
+    needed = _settings_read() - SET_BY_HORA_CLOUD - NOT_FOR_HORA_CLOUD
     secrets = {"DJANGO_SECRET_KEY"}
     assert secrets <= _keys_under("secretKeys")
     assert needed - secrets <= _keys_under("configKeys")

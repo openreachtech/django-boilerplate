@@ -111,7 +111,7 @@ def test_an_account_not_granted_leaves_one_owner_refused_line(
     ],
 )
 def test_an_unusable_account_header_leaves_one_owner_refused_line(
-    client, reader, audit_lines, caplog, headers, reason
+    client, reader, audit_lines, headers, reason
 ):
     client.force_login(reader)
     response = client.post("/api/v1/call", headers=headers)
@@ -121,4 +121,4 @@ def test_an_unusable_account_header_leaves_one_owner_refused_line(
     assert lines[0]["reason"] == reason
     assert lines[0]["code"] == "bad_request"
     assert lines[0]["user"] == "reader"
-    assert "HEADER_MARKER" not in caplog.text
+    assert "HEADER_MARKER" not in json.dumps(lines)

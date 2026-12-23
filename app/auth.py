@@ -83,10 +83,12 @@ def scope(
 ) -> tuple[Principal | None, JsonResponse | None]:
     raw = request.headers.get(CUSTOMER_HEADER, "").strip()
     if not raw:
+        audit.owner_header_refused(request, principal, "missing_header")
         return None, JsonResponse(
             {"detail": f"The {CUSTOMER_HEADER} header is required."}, status=400
         )
     if not CUSTOMER_ID_PATTERN.fullmatch(raw) or int(raw) > MAX_CUSTOMER_ID:
+        audit.owner_header_refused(request, principal, "malformed_header")
         return None, JsonResponse(
             {"detail": f"The {CUSTOMER_HEADER} header must be a number."}, status=400
         )

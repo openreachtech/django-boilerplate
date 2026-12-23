@@ -18,10 +18,18 @@ configKeys:
   - ALLOWED_HOSTS
   - CSRF_TRUSTED_ORIGINS
   - DATABASE_POOL_MAX
+  - SIGN_IN_FAILURES_PER_ADDRESS
+  - SIGN_IN_FAILURES_PER_USERNAME
+  - SIGN_IN_FAILURE_WINDOW_SECONDS
+  - SIGN_IN_TRUSTED_PROXY_HOPS
+  - TRUST_FORWARDED_PROTO
 secretKeys:
   - DJANGO_SECRET_KEY
 projectJobs: []
 projectSchedules: []
+migration:
+  serviceKey: api
+  command: python manage.py migrate
 deploymentChecks:
   - serviceKey: web
     method: GET

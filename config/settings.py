@@ -12,10 +12,16 @@ if not os.environ.get("K_SERVICE"):
     # Local only: production variables come from the platform environment.
     environ.Env.read_env(BASE_DIR / ".env")
 
+
+def _secret(name: str) -> str:
+    """Read a secret as it is, because env() takes a leading $ for the name of another variable."""
+    return os.environ.get(name, "")
+
+
 DEPLOYED = bool(env("K_SERVICE", default=""))
 DEBUG = env.bool("DEBUG", default=False)
 
-SECRET_KEY = env("DJANGO_SECRET_KEY", default="")
+SECRET_KEY = _secret("DJANGO_SECRET_KEY")
 if not SECRET_KEY:
     if DEBUG:
         SECRET_KEY = "dev-only-key-replace-in-production"  # noqa: S105
@@ -24,7 +30,7 @@ if not SECRET_KEY:
             "DJANGO_SECRET_KEY is not set. Put the key from the secret store there."
         )
 
-ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["127.0.0.1", "localhost"])
+ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=[] if DEPLOYED else ["127.0.0.1", "localhost"])
 _csrf_trusted_origins = env.list("CSRF_TRUSTED_ORIGINS", default=[])
 CSRF_TRUSTED_ORIGINS = (
     _csrf_trusted_origins
@@ -70,10 +76,10 @@ if DATABASE_POOL_MAX > 0:
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.postgresql",
-        "NAME": env("PGDATABASE", default="app"),
-        "USER": env("PGUSER", default="app"),
-        "PASSWORD": env("PGPASSWORD", default=""),
-        "HOST": env("PGHOST", default="127.0.0.1"),
+        "NAME": env("PGDATABASE", default="" if DEPLOYED else "app"),
+        "USER": env("PGUSER", default="" if DEPLOYED else "app"),
+        "PASSWORD": _secret("PGPASSWORD"),
+        "HOST": env("PGHOST", default="" if DEPLOYED else "127.0.0.1"),
         "PORT": env("PGPORT", default="5432"),
         "OPTIONS": _db_options,
     }
@@ -94,6 +100,8 @@ LANGUAGE_CODE = "en-us"
 TIME_ZONE = "UTC"
 USE_I18N = True
 USE_TZ = True
+
+FILE_UPLOAD_HANDLERS = ["app.uploads.DropUploadHandler"]
 
 X_FRAME_OPTIONS = "DENY"
 SECURE_REFERRER_POLICY = "same-origin"

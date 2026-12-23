@@ -16,6 +16,7 @@ import json
 import pytest
 from django.contrib.auth import get_user_model
 from django.contrib.sessions.models import Session
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.http import HttpResponse
 from django.test import Client
 from django.urls import URLPattern, clear_url_caches
@@ -237,6 +238,30 @@ def test_dev_login_choose_refuses_invalid_utf8_json_body(enable_dev_login, clien
     assert response.json() == {"detail": "The body is not JSON."}
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("payload", "detail"),
+    [
+        ('{"username": "\\ud800"}', "The body holds text that is not valid Unicode."),
+        (
+            '{"username": ' + "9" * 4301 + "}",
+            "The body holds a number or a nesting too large to read.",
+        ),
+        (
+            '{"username": ' + "[" * 100_000 + "]" * 100_000 + "}",
+            "The body holds a number or a nesting too large to read.",
+        ),
+    ],
+    ids=["lone surrogate", "number", "nesting"],
+)
+def test_dev_login_choose_refuses_the_bodies_the_api_refuses(
+    enable_dev_login, client, payload, detail
+):
+    response = client.post("/api/dev/login/choose", data=payload, content_type="application/json")
+    assert response.status_code == 400
+    assert response.json() == {"detail": detail}
+
+
 @pytest.mark.parametrize(
     ("method", "path", "allow"),
     [
@@ -402,3 +427,12 @@ def test_dev_post_routes_enforce_csrf_with_no_state_change(enable_dev_login, rea
     logout_with_csrf = csrf_client.post("/api/dev/logout", headers={"X-CSRFToken": token})
     assert logout_with_csrf.status_code == 200
     assert csrf_client.get("/api/v1/me").status_code == 401
+
+
+def test_dev_login_choose_reads_the_name_that_follows_a_file_in_the_form(
+    enable_dev_login, client, reader
+):
+    upload = SimpleUploadedFile("photo.png", b"0" * 200_000)
+    response = client.post("/api/dev/login/choose", {"file": upload, "username": "reader"})
+    assert response.status_code == 200
+    assert response.json()["username"] == "reader"

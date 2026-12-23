@@ -5,6 +5,8 @@ Protects:
 - write_action keeps only allow-listed target keys
 - a failure inside record is logged once and never raised
 - auth.refused and owner.refused leave one line without the session id
+- a failed CSRF check leaves one auth.refused line without asking the database
+- a missing or malformed account header leaves one owner.refused line without its text
 """
 
 import json
@@ -12,7 +14,7 @@ import logging
 import sys
 
 import pytest
-from django.test import RequestFactory
+from django.test import Client, RequestFactory
 
 from app import audit
 from app.auth import Principal
@@ -97,3 +99,43 @@ def test_an_account_not_granted_leaves_one_owner_refused_line(
     assert [line["event"] for line in lines] == ["owner.refused"]
     assert lines[0]["attempted_owner"] == str(other_customer.id)
     assert client.cookies[settings.SESSION_COOKIE_NAME].value not in caplog.text
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("headers", "reason"),
+    [
+        ({}, "missing_header"),
+        ({"X-Customer-Id": "  "}, "missing_header"),
+        ({"X-Customer-Id": "HEADER_MARKER"}, "malformed_header"),
+        ({"X-Customer-Id": "9" * 20}, "malformed_header"),
+    ],
+)
+def test_an_unusable_account_header_leaves_one_owner_refused_line(
+    client, reader, audit_lines, headers, reason
+):
+    client.force_login(reader)
+    response = client.post("/api/v1/call", headers=headers)
+    assert response.status_code == 400
+    lines = audit_lines()
+    assert [line["event"] for line in lines] == ["owner.refused"]
+    assert lines[0]["reason"] == reason
+    assert lines[0]["code"] == "bad_request"
+    assert lines[0]["user"] == "reader"
+    assert "HEADER_MARKER" not in json.dumps(lines)
+
+
+@pytest.mark.django_db
+def test_a_failed_csrf_check_leaves_one_auth_refused_line_and_reads_no_session(
+    reader, audit_lines, django_assert_num_queries
+):
+    caller = Client(enforce_csrf_checks=True)
+    caller.force_login(reader)
+    with django_assert_num_queries(0):
+        response = caller.post("/api/v1/logout")
+    assert response.status_code == 403
+    lines = audit_lines()
+    assert [line["event"] for line in lines] == ["auth.refused"]
+    assert lines[0]["reason"] == "csrf_failed"
+    assert lines[0]["code"] == "forbidden"
+    assert lines[0]["path"] == "/api/v1/logout"

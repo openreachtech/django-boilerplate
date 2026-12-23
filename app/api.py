@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import time
 from typing import Any
 
@@ -24,6 +23,7 @@ from app.auth import (
     scope,
 )
 from app.contracts import HealthzResponse, LogoutResponse, MeResponse
+from app.json_body import load_json_body
 from app.methods import require_get, require_post
 from app.models import Membership
 
@@ -41,19 +41,12 @@ ALL_ACTIONS: frozenset[str] = frozenset(ACTIONS) | frozenset(STUB_ACTIONS)
 
 
 def csrf_failure(request: HttpRequest, reason: str = "") -> JsonResponse:
+    audit.auth_refused(request, "csrf_failed", code="forbidden")
     return JsonResponse({"detail": "CSRF verification failed."}, status=403)
 
 
-def _load_json_body(request: HttpRequest) -> tuple[Any, JsonResponse | None]:
-    try:
-        text = (request.body or b"{}").decode("utf-8")
-        return json.loads(text), None
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return None, JsonResponse({"detail": "The body is not JSON."}, status=400)
-
-
 def _body(request: HttpRequest) -> tuple[dict[str, Any] | None, JsonResponse | None]:
-    body, err = _load_json_body(request)
+    body, err = load_json_body(request)
     if err:
         return None, err
     if not isinstance(body, dict) or not isinstance(body.get("action"), str):
@@ -150,7 +143,7 @@ def me(request: HttpRequest) -> JsonResponse:
 
 @require_post
 def login_view(request: HttpRequest) -> JsonResponse:
-    body, err = _load_json_body(request)
+    body, err = load_json_body(request)
     if err:
         return err
     serializer = LoginArgumentsSerializer(data=body)

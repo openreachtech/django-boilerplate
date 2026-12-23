@@ -40,3 +40,14 @@ class BackendAppConfig(AppConfig):
                 stop(f"{name} must be at least 1.")
         if settings.SIGN_IN_TRUSTED_PROXY_HOPS < 0:
             stop("SIGN_IN_TRUSTED_PROXY_HOPS cannot be negative.")
+        if settings.DEPLOYED and not settings.ALLOWED_HOSTS:
+            stop("ALLOWED_HOSTS is not set. A deployment needs its public host.")
+        if (
+            settings.DEPLOYED
+            and not settings.CSRF_TRUSTED_ORIGINS
+            and not settings.TRUST_FORWARDED_PROTO
+        ):
+            stop(
+                "Nobody could sign in: list the public origin in CSRF_TRUSTED_ORIGINS,"
+                " or turn TRUST_FORWARDED_PROTO on."
+            )

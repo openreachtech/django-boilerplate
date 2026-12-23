@@ -13,6 +13,7 @@ Protects:
 - SESSION_COOKIE_NAME is read from the environment
 - the test settings keep their security flags whatever the shell exports
 - hora-cloud.yaml declares every setting of the backend a deployment may set
+- .env.example lists every setting config/settings.py reads
 """
 
 import json
@@ -375,6 +376,12 @@ def _keys_under(section: str) -> set[str]:
 def _settings_read() -> set[str]:
     source = (ROOT / "config/settings.py").read_text()
     return set(re.findall(r"""\benv(?:\.\w+)?\(\s*["'](\w+)["']""", source))
+
+
+def test_the_example_env_file_lists_every_setting_the_app_reads():
+    lines = (ROOT / ".env.example").read_text().splitlines()
+    listed = {line.split("=", 1)[0] for line in lines if re.match(r"[A-Z_]\w*=", line)}
+    assert listed == _settings_read()
 
 
 def test_hora_cloud_yaml_declares_every_setting_of_the_backend_a_deployment_may_set():

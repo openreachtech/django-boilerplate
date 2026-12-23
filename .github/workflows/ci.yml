@@ -27,6 +27,7 @@ jobs:
       PGDATABASE: app
       PGUSER: app
       PGPASSWORD: app
+      UV_FROZEN: '1'
 
     services:
       postgres:

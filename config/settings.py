@@ -70,10 +70,10 @@ if DATABASE_POOL_MAX > 0:
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.postgresql",
-        "NAME": env("PGDATABASE", default="app"),
-        "USER": env("PGUSER", default="app"),
+        "NAME": env("PGDATABASE", default="" if DEPLOYED else "app"),
+        "USER": env("PGUSER", default="" if DEPLOYED else "app"),
         "PASSWORD": env("PGPASSWORD", default=""),
-        "HOST": env("PGHOST", default="127.0.0.1"),
+        "HOST": env("PGHOST", default="" if DEPLOYED else "127.0.0.1"),
         "PORT": env("PGPORT", default="5432"),
         "OPTIONS": _db_options,
     }

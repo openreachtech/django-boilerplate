@@ -7,6 +7,7 @@ Protects:
 - a sign-in limit or window below one is refused
 - a negative SIGN_IN_TRUSTED_PROXY_HOPS is refused, and a deployment trusts one hop by default
 - a deployment without PGHOST, PGDATABASE, PGUSER or PGPASSWORD is refused, a local run is not
+- a deployment without ALLOWED_HOSTS, or without a way to know its public origin, is refused
 - an empty DJANGO_SECRET_KEY fails when config.settings is imported with DEBUG off
 - a secret key and a database password that start with $ are read as they are
 - .env is read locally and never when K_SERVICE is set
@@ -163,15 +164,24 @@ def test_an_empty_secret_key_is_refused_at_settings_import_without_debug():
 
 
 DATABASE_NAMES = ["PGHOST", "PGDATABASE", "PGUSER", "PGPASSWORD"]
+PUBLIC_ADDRESS = {
+    "ALLOWED_HOSTS": "app.example.com",
+    "CSRF_TRUSTED_ORIGINS": "https://app.example.com",
+    "TRUST_FORWARDED_PROTO": "false",
+}
 
 
-def _start_with(k_service: str, database: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def _start_with(k_service: str, values: dict[str, str]) -> subprocess.CompletedProcess[str]:
     code = (
         "import environ, unittest.mock as m;"
         "m.patch.object(environ.Env, 'read_env').start();"
         "import django; django.setup()"
     )
-    inherited = {key: value for key, value in os.environ.items() if not key.startswith("PG")}
+    inherited = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("PG") and key not in PUBLIC_ADDRESS
+    }
     return subprocess.run(  # noqa: S603
         [sys.executable, "-c", code],
         cwd=ROOT,
@@ -181,7 +191,7 @@ def _start_with(k_service: str, database: dict[str, str]) -> subprocess.Complete
             "K_SERVICE": k_service,
             "DEBUG": "false",
             "DJANGO_SECRET_KEY": "test-key-" + "0123456789abcdef" * 4,
-            **database,
+            **values,
         },
         capture_output=True,
         text=True,
@@ -195,18 +205,37 @@ def test_a_deployment_without_a_database_setting_is_refused(missing, value):
     database = {name: "given" for name in DATABASE_NAMES if name != missing}
     if value is not None:
         database[missing] = value
-    result = _start_with("api-svc", database)
+    result = _start_with("api-svc", {**PUBLIC_ADDRESS, **database})
     assert result.returncode != 0
     assert "ImproperlyConfigured" in result.stderr
     assert missing in result.stderr.strip().splitlines()[-1]
 
 
-def test_a_deployment_with_its_database_settings_starts():
-    result = _start_with("api-svc", {name: "given" for name in DATABASE_NAMES})
+@pytest.mark.parametrize(
+    "changed",
+    [{}, {"CSRF_TRUSTED_ORIGINS": "", "TRUST_FORWARDED_PROTO": "true"}],
+    ids=["listed origin", "forwarded scheme"],
+)
+def test_a_deployment_with_its_settings_starts(changed):
+    database = {name: "given" for name in DATABASE_NAMES}
+    result = _start_with("api-svc", {**database, **PUBLIC_ADDRESS, **changed})
     assert result.returncode == 0, result.stderr
 
 
-def test_a_local_run_starts_without_database_settings():
+@pytest.mark.parametrize("missing", ["ALLOWED_HOSTS", "CSRF_TRUSTED_ORIGINS"])
+@pytest.mark.parametrize("value", [None, ""], ids=["unset", "empty"])
+def test_a_deployment_nobody_could_sign_in_to_is_refused(missing, value):
+    values = {**{name: "given" for name in DATABASE_NAMES}, **PUBLIC_ADDRESS}
+    del values[missing]
+    if value is not None:
+        values[missing] = value
+    result = _start_with("api-svc", values)
+    assert result.returncode != 0
+    assert "ImproperlyConfigured" in result.stderr
+    assert missing in result.stderr.strip().splitlines()[-1]
+
+
+def test_a_local_run_starts_without_deployment_settings():
     result = _start_with("", {})
     assert result.returncode == 0, result.stderr
 

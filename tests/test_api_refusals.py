@@ -5,6 +5,7 @@ Protects:
 - an account the caller may not use answers 403, identical to a non-existent account
 - malformed bodies, unknown actions, and wrong methods are refused
 - text holding a lone surrogate, which no answer could repeat, is refused
+- a number too long or a nesting too deep to read is refused
 - the account check runs before the body check
 """
 
@@ -115,6 +116,24 @@ def test_text_holding_a_lone_surrogate_is_refused_with_400(client, reader, custo
     response = _post(client, body, **{"X-Customer-Id": str(customer.id)})
     assert response.status_code == 400
     assert response.json() == {"detail": "The body holds text that is not valid Unicode."}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "arguments",
+    ['{"limit": ' + "9" * 4301 + "}", '{"limit": ' + "[" * 100_000 + "]" * 100_000 + "}"],
+    ids=["number", "nesting"],
+)
+def test_json_too_large_to_read_is_refused_with_400(client, reader, customer, arguments):
+    client.force_login(reader)
+    response = client.post(
+        CALL,
+        data='{"action": "list_items", "arguments": ' + arguments + "}",
+        content_type="application/json",
+        headers={"X-Customer-Id": str(customer.id)},
+    )
+    assert response.status_code == 400
+    assert response.json() == {"detail": "The body holds a number or a nesting too large to read."}
 
 
 @pytest.mark.django_db

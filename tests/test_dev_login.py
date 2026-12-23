@@ -237,6 +237,26 @@ def test_dev_login_choose_refuses_invalid_utf8_json_body(enable_dev_login, clien
     assert response.json() == {"detail": "The body is not JSON."}
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("payload", "detail"),
+    [
+        ('{"username": "\\ud800"}', "The body holds text that is not valid Unicode."),
+        (
+            '{"username": ' + "9" * 4301 + "}",
+            "The body holds a number or a nesting too large to read.",
+        ),
+    ],
+    ids=["lone surrogate", "number"],
+)
+def test_dev_login_choose_refuses_the_bodies_the_api_refuses(
+    enable_dev_login, client, payload, detail
+):
+    response = client.post("/api/dev/login/choose", data=payload, content_type="application/json")
+    assert response.status_code == 400
+    assert response.json() == {"detail": detail}
+
+
 @pytest.mark.parametrize(
     ("method", "path", "allow"),
     [

@@ -13,7 +13,7 @@ from app.models import SignInAttempt, SignInAttemptQuerySet
 
 
 def client_address(request: HttpRequest) -> str | None:
-    """Answer the caller's address past the trusted proxies, or None when none can be trusted."""
+    """Answer the caller's address past the trusted proxies, without its IPv6 zone, or None."""
     hops = settings.SIGN_IN_TRUSTED_PROXY_HOPS
     if hops == 0:
         candidate = request.META.get("REMOTE_ADDR", "")
@@ -21,7 +21,7 @@ def client_address(request: HttpRequest) -> str | None:
         entries = request.META.get("HTTP_X_FORWARDED_FOR", "").split(",")
         candidate = entries[-hops].strip() if len(entries) >= hops else ""
     try:
-        return str(ipaddress.ip_address(candidate))
+        return str(ipaddress.ip_address(candidate)).partition("%")[0]
     except ValueError:
         return None
 

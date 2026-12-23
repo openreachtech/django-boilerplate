@@ -349,14 +349,14 @@ def test_the_session_cookie_name_comes_from_the_environment():
 
 
 @pytest.mark.parametrize(
-    "name", ["DEBUG", "DEV_LOGIN", "SECURE_SSL_REDIRECT", "TRUST_FORWARDED_PROTO"]
+    "name", ["DEBUG", "DEV_LOGIN", "DEPLOYED", "SECURE_SSL_REDIRECT", "TRUST_FORWARDED_PROTO"]
 )
 def test_the_test_settings_keep_a_security_flag_off_whatever_the_shell_exports(name):
     code = f"import config.settings_test as s; print(s.{name})"
     out = subprocess.run(  # noqa: S603
         [sys.executable, "-c", code],
         cwd=ROOT,
-        env={**os.environ, name: "true"},
+        env={**os.environ, "K_SERVICE" if name == "DEPLOYED" else name: "true"},
         capture_output=True,
         text=True,
         check=True,

@@ -15,6 +15,7 @@ Protects:
 - SESSION_COOKIE_NAME is read from the environment
 - the test settings keep their security flags whatever the shell exports
 - hora-cloud.yaml declares every setting of the backend a deployment may set
+- hora-cloud.yaml declares the command that migrates the database
 - .env.example lists every setting config/settings.py reads
 """
 
@@ -425,3 +426,8 @@ def test_hora_cloud_yaml_declares_every_setting_of_the_backend_a_deployment_may_
     secrets = {"DJANGO_SECRET_KEY"}
     assert secrets <= _keys_under("secretKeys")
     assert needed - secrets <= _keys_under("configKeys")
+
+
+def test_hora_cloud_yaml_declares_the_migration_command():
+    definition = (ROOT / "hora-cloud.yaml").read_text()
+    assert "\nmigration:\n  serviceKey: api\n  command: python manage.py migrate\n" in definition

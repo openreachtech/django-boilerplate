@@ -8,7 +8,8 @@ workflows:
     '.github/workflows/ci.yml':
         - 'actions/checkout@v7'
         - 'astral-sh/setup-uv@v10.4.2'
-    '.github/workflows/main-guard.yml': []
+    '.github/workflows/main-guard.yml':
+        - 'actions/checkout@v7'
     '.github/workflows/release.yml':
         - 'actions/github-script@v9'
 dependencies:
